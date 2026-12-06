@@ -237,28 +237,16 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         self.assertAlmostEqual(buckets["gemini"], 0.9915)
         self.assertAlmostEqual(buckets["3p"], 0.80)
 
-    def test_db_migration_adds_account_email_column(self):
-        conn = sqlite3.connect(self.db_path)
-        conn.execute("""
-            CREATE TABLE turn_quotas (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts REAL NOT NULL,
-                conversation_id TEXT NOT NULL,
-                turn_time TEXT NOT NULL,
-                expected_turn_no INTEGER NOT NULL,
-                turn_no INTEGER,
-                quotas_json TEXT
-            )
-        """)
-        conn.commit()
-        conn.close()
-
+    def test_db_schema_has_step_idx_and_unique_constraint(self):
         tracker = server.QuotaTracker(self.db_path)
         conn2 = sqlite3.connect(self.db_path)
         cols = {r[1] for r in conn2.execute("PRAGMA table_info(turn_quotas)").fetchall()}
         conn2.close()
+        self.assertIn("step_idx", cols)
         self.assertIn("account_email", cols)
-        self.assertIsNotNone(tracker)
+        id1 = tracker.record_pending_turn("cid-1", 10, 1700000000.0, "12/03 18:00")
+        id2 = tracker.record_pending_turn("cid-1", 10, 1700000005.0, "12/03 18:00")
+        self.assertEqual(id1, id2)
 
     def test_record_fetch_and_resolve_via_cloudcode(self):
         cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -270,7 +258,6 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
             }
         }
         with (
-            mock.patch.object(server, "inspect_conversation", return_value=None),
             mock.patch.object(
                 server,
                 "read_oauth_token",
@@ -278,7 +265,7 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
             ),
             mock.patch.object(tracker, "_post_v1", return_value=fake_models_resp),
         ):
-            row_id = tracker.record_pending_turn(cid, 1700000000.0, "12/03 18:00")
+            row_id = tracker.record_pending_turn(cid, 0, 1700000000.0, "12/03 18:00")
             self.assertTrue(tracker.fetch_for_pending(row_id))
             tracker.mark_done(row_id)
 
@@ -289,6 +276,7 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
             "turns": [
                 {
                     "turnNo": 1,
+                    "stepIdx": 0,
                     "requestCount": 1,
                     "model": "gemini-3.8-flash",
                     "durSum": 2.0,
@@ -306,14 +294,59 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         self.assertTrue(out.get("_has3pQuota"))
         self.assertAlmostEqual(out["turns"][0]["quotaPct"], 85.0)
 
+    def test_step_idx_binds_even_with_cross_minute_delay_and_out_of_order_next_turn(self):
+        cid = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff"
+        tracker = server.QuotaTracker(self.db_path)
+        with (
+            mock.patch.object(
+                server,
+                "read_oauth_token",
+                return_value=("tok-123", "2099-01-01T00:00:00Z", "alice@example.com"),
+            ),
+            mock.patch.object(
+                tracker,
+                "_post_v1",
+                side_effect=[
+                    {"models": {"gemini-4-neon": {"quotaInfo": {"remainingFraction": 0.81}}}},
+                    {"models": {"gemini-4-neon": {"quotaInfo": {"remainingFraction": 0.79}}}},
+                ],
+            ),
+        ):
+            # Turn 26 recorded 1 minute late (19:22 instead of 19:21), then Turn 27 recorded
+            r26 = tracker.record_pending_turn(cid, 428, 1796556131.0, "12/06 19:22")
+            self.assertTrue(tracker.fetch_for_pending(r26))
+            tracker.mark_done(r26)
+            r27 = tracker.record_pending_turn(cid, 435, 1796557948.0, "12/06 19:52")
+            self.assertTrue(tracker.fetch_for_pending(r27))
+            tracker.mark_done(r27)
+
+        metrics = {
+            "id": cid,
+            "latest": {"model": "Gemini 4 Hydrogen (High)"},
+            "totals": {"requests": 2, "cachedIn": 100, "totalIn": 200, "totalOut": 20},
+            "turns": [
+                {
+                    "turnNo": 27, "stepIdx": 435, "requestCount": 1,
+                    "model": "Gemini 4 Hydrogen (High)", "durSum": 1.0, "tps": 10.0,
+                    "cachedIn": 50, "totalIn": 100, "totalOut": 10, "time": "12/06 19:52",
+                },
+                {
+                    "turnNo": 26, "stepIdx": 428, "requestCount": 1,
+                    "model": "Gemini 4 Hydrogen (High)", "durSum": 1.0, "tps": 10.0,
+                    "cachedIn": 50, "totalIn": 100, "totalOut": 10, "time": "12/06 19:21",
+                },
+            ],
+        }
+        out = tracker.resolve_and_attach_turns(cid, metrics)
+        self.assertEqual(len(out["turns"]), 2)
+        self.assertAlmostEqual(out["turns"][0]["quotaPct"], 79.0)
+        self.assertAlmostEqual(out["turns"][1]["quotaPct"], 81.0)
+
     def test_fetch_handles_missing_token_gracefully(self):
         cid = "11111111-2222-3333-4444-555555555555"
         tracker = server.QuotaTracker(self.db_path)
-        with (
-            mock.patch.object(server, "inspect_conversation", return_value=None),
-            mock.patch.object(server, "read_oauth_token", return_value=(None, None, None)),
-        ):
-            row_id = tracker.record_pending_turn(cid, 1700000000.0, "12/03 18:01")
+        with mock.patch.object(server, "read_oauth_token", return_value=(None, None, None)):
+            row_id = tracker.record_pending_turn(cid, 0, 1700000000.0, "12/03 18:01")
             ok = tracker.fetch_for_pending(row_id)
             self.assertFalse(ok)
             self.assertIsNotNone(tracker.error())
@@ -334,7 +367,6 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
 
         try:
             with (
-                mock.patch.object(server, "inspect_conversation", return_value=None),
                 mock.patch.object(
                     server,
                     "read_oauth_token",
@@ -347,7 +379,7 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
                 mock.patch.object(server, "trigger_agy_token_refresh", return_value=True),
                 mock.patch.object(tracker, "_post_v1", side_effect=fake_post),
             ):
-                row_id = tracker.record_pending_turn(cid, 1700000000.0, "12/03 18:02")
+                row_id = tracker.record_pending_turn(cid, 0, 1700000000.0, "12/03 18:02")
                 self.assertTrue(tracker.fetch_for_pending(row_id))
                 self.assertEqual(calls["n"], 2)
         finally:
@@ -387,8 +419,8 @@ class TestStepWatcher(unittest.TestCase):
             cid = "22222222-3333-4444-5555-666666666666"
             db_path = conv_dir / f"{cid}.db"
             con = sqlite3.connect(db_path)
-            con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER)")
-            con.execute("INSERT INTO steps (idx, step_type) VALUES (0, 14)")
+            con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)")
+            con.execute("INSERT INTO steps (idx, step_type, metadata) VALUES (0, 14, ?)", (make_step_meta_blob(1_764_750_000),))
             con.commit()
             con.close()
 
@@ -396,9 +428,11 @@ class TestStepWatcher(unittest.TestCase):
             watcher.seed_existing()
             self.assertEqual(watcher.poll_events(), [])
 
+            ts_new = 1_764_750_300
+            expected_tstr = datetime.fromtimestamp(ts_new).strftime("%m/%d %H:%M")
             con = sqlite3.connect(db_path)
-            con.execute("INSERT INTO steps (idx, step_type) VALUES (1, 2)")
-            con.execute("INSERT INTO steps (idx, step_type) VALUES (2, 14)")
+            con.execute("INSERT INTO steps (idx, step_type, metadata) VALUES (1, 2, NULL)")
+            con.execute("INSERT INTO steps (idx, step_type, metadata) VALUES (2, 14, ?)", (make_step_meta_blob(ts_new),))
             con.commit()
             con.close()
             # Ensure NTFS mtime advances even when both commits land in the same 15ms clock tick
@@ -408,6 +442,27 @@ class TestStepWatcher(unittest.TestCase):
             events = watcher.poll_events()
             self.assertEqual(len(events), 1)
             self.assertEqual(events[0][0], cid)
+            self.assertEqual(events[0][1], 2)
+            self.assertEqual(events[0][3], expected_tstr)
+
+    def test_seed_existing_retries_on_lock_without_retriggering_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            conv_dir = Path(td)
+            cid = "44444444-3333-4444-5555-666666666666"
+            db_path = conv_dir / f"{cid}.db"
+            con = sqlite3.connect(db_path)
+            con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)")
+            con.execute("INSERT INTO steps (idx, step_type, metadata) VALUES (0, 14, ?)", (make_step_meta_blob(1_764_750_000),))
+            con.commit()
+            con.close()
+
+            watcher = server.ConversationStepWatcher(conv_dir=conv_dir)
+            with mock.patch.object(watcher, "_read_max_idx", return_value=None):
+                watcher.seed_existing()
+            self.assertIn(cid, watcher._unseeded)
+            # First poll seeds cleanly without emitting historical step 0
+            self.assertEqual(watcher.poll_events(), [])
+            self.assertNotIn(cid, watcher._unseeded)
 
 
 # ---------------------------------------------------------------------------

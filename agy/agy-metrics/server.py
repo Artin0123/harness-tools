@@ -217,6 +217,7 @@ def group_by_turns(
         return [
             {
                 "turnNo": 1,
+                "stepIdx": None,
                 "requestCount": len(requests),
                 "model": requests[-1].get("model", ""),
                 **aggregate_requests(requests),
@@ -246,6 +247,7 @@ def group_by_turns(
         turns.append(
             {
                 "turnNo": i + 1,
+                "stepIdx": user_steps[i][0],
                 "requestCount": len(reqs),
                 "model": reqs[-1].get("model", ""),
                 **aggregate_requests(reqs),
@@ -561,6 +563,7 @@ class ConversationStepWatcher:
         self.conv_dir = conv_dir
         self._sigs: dict[str, tuple[int, int, int, int]] = {}
         self._max_idx: dict[str, int] = {}
+        self._unseeded: set[str] = set()
         self._wal_sig: int = 0
 
     def wal_sig(self) -> int:
@@ -608,7 +611,7 @@ class ConversationStepWatcher:
         return found
 
     @staticmethod
-    def _read_max_idx(db_path: Path) -> int:
+    def _read_max_idx(db_path: Path) -> int | None:
         try:
             con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
             try:
@@ -617,15 +620,17 @@ class ConversationStepWatcher:
             finally:
                 con.close()
         except Exception:
-            return -1
+            return None
 
     @staticmethod
-    def _read_new_user_steps(db_path: Path, after_idx: int) -> tuple[list[int], int] | None:
+    def _read_new_user_steps(
+        db_path: Path, after_idx: int
+    ) -> tuple[list[tuple[int, str]], int] | None:
         try:
             con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
             try:
                 rows = con.execute(
-                    "SELECT idx, step_type FROM steps WHERE idx > ? ORDER BY idx ASC",
+                    "SELECT idx, step_type, metadata FROM steps WHERE idx > ? ORDER BY idx ASC",
                     (after_idx,),
                 ).fetchall()
             finally:
@@ -633,45 +638,59 @@ class ConversationStepWatcher:
         except Exception:
             return None
 
-        user_indices: list[int] = []
+        user_steps: list[tuple[int, str]] = []
         max_idx = after_idx
-        for idx_val, stype in rows:
+        for idx_val, stype, meta in rows:
             if idx_val is None:
                 continue
             idx_int = int(idx_val)
             if idx_int > max_idx:
                 max_idx = idx_int
             if stype is not None and int(stype) == _USER_INPUT_STEP_TYPE:
-                user_indices.append(idx_int)
-        return user_indices, max_idx
+                user_steps.append((idx_int, parse_step_time(meta)))
+        return user_steps, max_idx
 
     def seed_existing(self) -> None:
         """Record existing conversations and their latest step index so history is not re-triggered."""
         for cid, p, sig in self._scan_dbs():
+            max_idx = self._read_max_idx(p)
+            if max_idx is None:
+                self._unseeded.add(cid)
+                continue
+            self._unseeded.discard(cid)
             self._sigs[cid] = sig
-            self._max_idx[cid] = self._read_max_idx(p)
+            self._max_idx[cid] = max_idx
 
-    def poll_events(self) -> list[tuple[str, float, str]]:
-        """Return [(cid, ts, 'MM/DD HH:MM')] for newly committed user input steps."""
+    def poll_events(self) -> list[tuple[str, int, float, str]]:
+        """Return [(cid, step_idx, ts, 'MM/DD HH:MM')] for newly committed user input steps."""
         dbs = self._scan_dbs()
         if not dbs:
             return []
-        events: list[tuple[str, float, str]] = []
+        events: list[tuple[str, int, float, str]] = []
         now = time.time()
-        tstr = datetime.fromtimestamp(now).strftime("%m/%d %H:%M")
+        fallback_tstr = datetime.fromtimestamp(now).strftime("%m/%d %H:%M")
         for cid, p, sig in dbs:
+            if cid in self._unseeded:
+                max_idx = self._read_max_idx(p)
+                if max_idx is None:
+                    continue
+                self._unseeded.discard(cid)
+                self._sigs[cid] = sig
+                self._max_idx[cid] = max_idx
+                continue
             if self._sigs.get(cid) == sig:
                 continue
             prev_idx = self._max_idx.get(cid, -1)
             res = self._read_new_user_steps(p, prev_idx)
             if res is None:
                 continue
-            user_indices, new_max = res
+            user_steps, new_max = res
             self._sigs[cid] = sig
             if new_max > prev_idx:
                 self._max_idx[cid] = new_max
-            for _ in user_indices:
-                events.append((cid, now, tstr))
+            for step_idx, step_tstr in user_steps:
+                tstr = step_tstr if step_tstr != "—" else fallback_tstr
+                events.append((cid, step_idx, now, tstr))
         return events
 
 
@@ -701,19 +720,13 @@ class QuotaTracker:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts REAL NOT NULL,
                     conversation_id TEXT NOT NULL,
+                    step_idx INTEGER NOT NULL,
                     turn_time TEXT NOT NULL,
-                    expected_turn_no INTEGER NOT NULL,
-                    turn_no INTEGER,
                     quotas_json TEXT,
-                    account_email TEXT
+                    account_email TEXT,
+                    UNIQUE(conversation_id, step_idx)
                 )
                 """)
-            cols = {
-                r[1]
-                for r in conn.execute("PRAGMA table_info(turn_quotas)").fetchall()
-            }
-            if "account_email" not in cols:
-                conn.execute("ALTER TABLE turn_quotas ADD COLUMN account_email TEXT")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tq_conv ON turn_quotas(conversation_id)"
             )
@@ -851,25 +864,26 @@ class QuotaTracker:
                 self._last_email = curr_email
         return buckets, curr_email
 
-    def record_pending_turn(self, cid: str, ts: float, turn_time: str) -> int:
-        """Create a pending pre-request quota & account row as soon as the user sends a message."""
-        info = inspect_conversation(cid)
-        max_db = max((t.get("turnNo", 0) for t in (info or {}).get("turns") or []), default=0)
+    def record_pending_turn(self, cid: str, step_idx: int, ts: float, turn_time: str) -> int:
+        """Create a pending pre-request quota & account row anchored by step_idx."""
         with self._lock:
             acct = self._last_email or None
         conn = sqlite3.connect(self.db_path, timeout=5.0)
         try:
-            row = conn.execute(
-                "SELECT COALESCE(MAX(expected_turn_no), 0) FROM turn_quotas WHERE conversation_id = ? AND turn_no IS NULL",
-                (cid,),
-            ).fetchone()
-            expected = max(max_db, row[0] if row else 0) + 1
             cur = conn.execute(
-                "INSERT INTO turn_quotas (ts, conversation_id, turn_time, expected_turn_no, account_email) VALUES (?, ?, ?, ?, ?)",
-                (ts, cid, turn_time, expected, acct),
+                "INSERT OR IGNORE INTO turn_quotas (ts, conversation_id, step_idx, turn_time, account_email) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (ts, cid, step_idx, turn_time, acct),
             )
             conn.commit()
-            row_id = int(cur.lastrowid)
+            if cur.rowcount == 0:
+                existing = conn.execute(
+                    "SELECT id FROM turn_quotas WHERE conversation_id = ? AND step_idx = ?",
+                    (cid, step_idx),
+                ).fetchone()
+                row_id = int(existing[0])
+            else:
+                row_id = int(cur.lastrowid)
         finally:
             conn.close()
         with self._lock:
@@ -900,14 +914,14 @@ class QuotaTracker:
         return True
 
     def resolve_and_attach_turns(self, cid: str, metrics: dict | None) -> dict | None:
-        """Bind pending quota rows to confirmed DB turns, prepend pending turns, and attach latest account."""
+        """Attach quota snapshots to confirmed DB turns by step_idx and prepend pending turns."""
         if not cid:
             return metrics
         conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=2.0)
         try:
             rows = conn.execute(
-                "SELECT id, ts, turn_time, expected_turn_no, turn_no, quotas_json, account_email "
-                "FROM turn_quotas WHERE conversation_id = ? ORDER BY ts ASC, id ASC",
+                "SELECT step_idx, turn_time, quotas_json, account_email "
+                "FROM turn_quotas WHERE conversation_id = ? ORDER BY step_idx ASC, id ASC",
                 (cid,),
             ).fetchall()
         finally:
@@ -917,60 +931,26 @@ class QuotaTracker:
             return metrics
 
         db_turns_desc = list((metrics or {}).get("turns") or [])
-        db_turns_asc = sorted(db_turns_desc, key=lambda t: t.get("turnNo", 0))
-        bound: dict[int, dict] = {}
-        unbound: list[tuple] = []
-        max_bound_id = 0
+        by_step: dict[int, tuple[str, dict]] = {}
         cid_has_3p: bool | None = None
         last_account = ""
-        for row_id, rts, ttime, exp_no, turn_no, qjson, acct in rows:
+        for step_idx, ttime, qjson, acct in rows:
             if acct and isinstance(acct, str) and acct.strip():
                 last_account = acct.strip()
             qmap = json.loads(qjson) if qjson else {}
             if qmap:
                 cid_has_3p = "3p" in qmap
-            if turn_no is not None:
-                if int(turn_no) > 0:
-                    bound[int(turn_no)] = qmap
-                max_bound_id = max(max_bound_id, int(row_id))
-            else:
-                unbound.append((int(row_id), float(rts), ttime, int(exp_no), qmap))
+            by_step[int(step_idx)] = (ttime, qmap)
 
-        available_turns = [t for t in db_turns_asc if int(t.get("turnNo", 0)) not in bound]
-        newly_bound: list[tuple[int, int]] = []
-        matched_ids: set[int] = set()
-        for t in available_turns:
-            tno = int(t["turnNo"])
-            ttime_db = t.get("time") or ""
-            cand = next(
-                (item for item in unbound if item[0] not in matched_ids and item[2] == ttime_db),
-                None,
-            ) or next(
-                (item for item in unbound if item[0] not in matched_ids and item[3] <= tno),
-                None,
-            )
-            if cand is not None:
-                bound[tno] = cand[4]
-                matched_ids.add(cand[0])
-                newly_bound.append((tno, cand[0]))
-                max_bound_id = max(max_bound_id, cand[0])
-
-        still_pending: list[tuple] = []
-        for item in unbound:
-            if item[0] in matched_ids:
-                continue
-            if item[0] < max_bound_id:
-                newly_bound.append((-1, item[0]))
-            else:
-                still_pending.append(item)
-
-        if newly_bound:
-            wconn = sqlite3.connect(self.db_path, timeout=5.0)
-            try:
-                wconn.executemany("UPDATE turn_quotas SET turn_no = ? WHERE id = ?", newly_bound)
-                wconn.commit()
-            finally:
-                wconn.close()
+        max_confirmed_step_idx = max(
+            (t.get("stepIdx") for t in db_turns_desc if t.get("stepIdx") is not None),
+            default=-1,
+        )
+        still_pending = [
+            (sidx, ttime, qmap)
+            for sidx, (ttime, qmap) in by_step.items()
+            if sidx > max_confirmed_step_idx
+        ]
 
         def _pct(qmap: dict, model_name: str) -> float | None:
             val = qmap.get(model_family(model_name))
@@ -978,19 +958,24 @@ class QuotaTracker:
 
         base_model = ((metrics or {}).get("latest") or {}).get("model") or ""
         turns_out: list[dict] = []
-        for _, _, ttime, exp_no, qmap in reversed(still_pending):
+        base_turn_no = len(db_turns_desc)
+        for offset, (sidx, ttime, qmap) in enumerate(reversed(still_pending)):
             turns_out.append({
-                "turnNo": exp_no, "pending": True, "requestCount": 1,
+                "turnNo": base_turn_no + len(still_pending) - offset,
+                "stepIdx": sidx,
+                "pending": True,
+                "requestCount": 1,
                 "durSum": None, "tps": None, "cachedIn": None, "totalIn": None,
                 "totalOut": None, "time": ttime,
                 "quotaPct": _pct(qmap, base_model) if base_model else None,
             })
         for t in db_turns_desc:
             t_obj = dict(t)
-            qmap = bound.get(int(t.get("turnNo", 0)))
+            sidx = t.get("stepIdx")
+            entry = by_step.get(int(sidx)) if sidx is not None else None
             m_name = t.get("model") or base_model
-            if qmap is not None and m_name:
-                t_obj["quotaPct"] = _pct(qmap, m_name)
+            if entry is not None and m_name:
+                t_obj["quotaPct"] = _pct(entry[1], m_name)
             turns_out.append(t_obj)
 
         out = dict(metrics) if metrics else {
@@ -1114,8 +1099,8 @@ def start_quota_watcher() -> None:
         while True:
             time.sleep(WATCHER_POLL_INTERVAL_SEC)
             try:
-                for cid, ts, tstr in STEP_WATCHER.poll_events():
-                    row_id = QUOTA_TRACKER.record_pending_turn(cid, ts, tstr)
+                for cid, step_idx, ts, tstr in STEP_WATCHER.poll_events():
+                    row_id = QUOTA_TRACKER.record_pending_turn(cid, step_idx, ts, tstr)
                     threading.Thread(target=_fetch_worker, args=(row_id,), daemon=True).start()
                 now_mono = time.monotonic()
                 if now_mono - last_auth_check >= 1.0:
