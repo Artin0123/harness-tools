@@ -6,7 +6,7 @@
     - 若檔案已存在，則保留既有的 YAML Frontmatter 與自訂系統提示詞正文，僅冪等更新尾端的 <conversation_transcript> 與 <skills> 區塊。
     - agy 1.5.16+ 已原生掃描 ~/.agents/skills/*/SKILL.md，不需要複製鏡像到 ~/.gemini/config/skills。
 .EXAMPLE
-    pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/sync-setup.ps1 | iex"
+    pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/sync-setup.ps1 | iex"
     pwsh -File .\agy\sync-setup.ps1 -Agents build
     pwsh -File .\agy\sync-setup.ps1 -Agents build,research -DryRun
 #>
@@ -22,7 +22,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$OneLinerCmd = 'pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/sync-setup.ps1 | iex"'
+$OneLinerCmd = 'pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/sync-setup.ps1 | iex"'
 
 function Parse-SkillFrontmatter {
     param([string]$SkillMdPath)

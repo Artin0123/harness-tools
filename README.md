@@ -1,4 +1,4 @@
-# harness-setup
+# harness-tools
 
 Coding Agent 的環境修復設置合集。Windows 上以原生 PowerShell 為目標，不使用 Git Bash。
 
@@ -43,7 +43,7 @@ Coding Agent 的環境修復設置合集。Windows 上以原生 PowerShell 為�
 
 ```bash
 # 套件安裝（推薦）：機器上有獨立的 pi 指令時
-pi install git:github.com/Artin0123/harness-setup
+pi install git:github.com/Artin0123/harness-tools
 
 # 手動安裝：複製到全域擴充目錄
 cp -r pi-agent/native-powershell ~/.pi/agent/extensions/
@@ -53,9 +53,9 @@ cp -r pi-agent/native-powershell ~/.pi/agent/extensions/
 
 ```powershell
 $pi = Join-Path (npm root -g) "@agegr\pi-web\node_modules\.bin\pi.ps1"   # 非 Windows 用 .bin/pi
-& $pi install git:github.com/Artin0123/harness-setup
+& $pi install git:github.com/Artin0123/harness-tools
 & $pi list
-& $pi remove git:github.com/Artin0123/harness-setup
+& $pi remove git:github.com/Artin0123/harness-tools
 ```
 
 這條路與 pi-web UI 的安裝按鈕完全等價：兩邊呼叫的都是 pi 的 `DefaultPackageManager.installAndPersist`，寫入同一個 `~/.pi/agent/settings.json` 的 `packages` 與同一個套件快取目錄，互相看得到對方裝的套件。重跑同一條 `install` 等同更新（重新拉取 GitHub 上的預設分支）。
@@ -66,13 +66,13 @@ $pi = Join-Path (npm root -g) "@agegr\pi-web\node_modules\.bin\pi.ps1"   # 非 W
 - `pi list` 看得到這個擴充（只有 pi-web 時用上面 `$pi` 啓動器的 `$pi list`）。
 - 不需要另外設定編碼。擴充沿用內建工具那段 UTF-8 設定指令，非 ASCII 輸出在安裝完就能正常顯示。
 
-移除：`pi remove git:github.com/Artin0123/harness-setup`。
+移除：`pi remove git:github.com/Artin0123/harness-tools`。
 
 ### 2. OpenCode：chat-trim-context
 
 ```bash
 # 指令安裝（推薦）
-opencode plugin add "github:Artin0123/harness-setup#master::path:opencode/chat-trim-context"
+opencode plugin add "github:Artin0123/harness-tools#master::path:opencode/chat-trim-context"
 
 # 手動安裝：複製到全域或專案外掛目錄
 cp -r opencode/chat-trim-context ~/.config/opencode/plugins/
@@ -84,7 +84,7 @@ cp -r opencode/chat-trim-context ~/.config/opencode/plugins/
 
 ```bash
 # 指令安裝（推薦）
-opencode plugin add "github:Artin0123/harness-setup#master::path:opencode/pwsh-profile-loader"
+opencode plugin add "github:Artin0123/harness-tools#master::path:opencode/pwsh-profile-loader"
 
 # 手動安裝：複製整個目錄到全域外掛位置
 cp -r opencode/pwsh-profile-loader ~/.config/opencode/plugins/
@@ -95,7 +95,7 @@ cp -r opencode/pwsh-profile-loader ~/.config/opencode/plugins/
 ### 4. agy：agy-metrics（插件）
 
 ```powershell
-agy plugin install https://github.com/Artin0123/harness-setup/tree/master/agy/agy-metrics
+agy plugin install https://github.com/Artin0123/harness-tools/tree/master/agy/agy-metrics
 ```
 
 執行 `server.py` 即自動啟動 `agy --hub` 並提供固定入口 `http://127.0.0.1:4789`（支援 `$env:ANTIGRAVITY_CDE = "true"`、`$env:AGY_CLI_DISABLE_AUTO_UPDATE = "true"` 與 `$env:AGY_METRICS_OPEN_BROWSER = "1"`，詳細指令與 VS Code 快捷鍵範例見 [`agy/agy-metrics/README.md`](agy/agy-metrics/README.md)）。
@@ -106,10 +106,10 @@ agy plugin install https://github.com/Artin0123/harness-setup/tree/master/agy/ag
 
 ```powershell
 # 手機 SSH 遠端登入（攔截網址轉 TinyURL 短網址直達授權）：
-pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/login.ps1 | iex"
+pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/login.ps1 | iex"
 
 # 取得 access token 到剪貼簿（iframe / 嵌入視窗連線）：
-pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/get-agy-token.ps1 | iex"
+pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/get-agy-token.ps1 | iex"
 ```
 
 ## 測試

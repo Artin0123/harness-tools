@@ -54,9 +54,9 @@
 
 - **安裝插件**：
   ```powershell
-  agy plugin install https://github.com/Artin0123/harness-setup/tree/master/agy/agy-metrics
+  agy plugin install https://github.com/Artin0123/harness-tools/tree/master/agy/agy-metrics
   ```
-- **安裝油猴腳本**：開啟 [GitHub Raw 油猴腳本](https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/agy-metrics/agy-metrics-overlay.user.js) 安裝到 Tampermonkey 即可在 Hub 頁面內嵌顯示並自動檢查更新；電腦固定開 `http://localhost:4789`、區網手機固定開 `http://<電腦區網IP>:4789` 即可自動跳轉至最新 `#t=<token>`。
+- **安裝油猴腳本**：開啟 [GitHub Raw 油猴腳本](https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js) 安裝到 Tampermonkey 即可在 Hub 頁面內嵌顯示並自動檢查更新；電腦固定開 `http://localhost:4789`、區網手機固定開 `http://<電腦區網IP>:4789` 即可自動跳轉至最新 `#t=<token>`。
 - **VS Code 快捷鍵一鍵啟動範例（開啟區網，僅啟動服務）**：
   ```json
   "args": {
@@ -83,22 +83,22 @@
 
 - **在 CMD / Bash / SSH 中直接執行**：
   ```bash
-  pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/login.ps1 | iex"
+  pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/login.ps1 | iex"
   ```
 - **在已開啟的 PowerShell (`pwsh`) 中執行**：
   ```powershell
-  irm https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/login.ps1 | iex
+  irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/login.ps1 | iex
   ```
 
 #### 2. 獲取 Access Token 到剪貼簿（iframe / 嵌入視窗連線）
 
 - **在 CMD / Bash / 本地終端中直接執行**：
   ```bash
-  pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/get-agy-token.ps1 | iex"
+  pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/get-agy-token.ps1 | iex"
   ```
 - **在已開啟的 PowerShell (`pwsh`) 中執行**：
   ```powershell
-  irm https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/get-agy-token.ps1 | iex
+  irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/get-agy-token.ps1 | iex
   ```
 
 ---
@@ -136,16 +136,16 @@ python agy/capture_schema.py --run-agy --agent clean-template --model gemini-3.8
 
 ```powershell
 # 1. 直接執行（必須提供 Gemini API Key，自動使用 p1.txt + p2.txt 跑 A/B 差分）
-python C:\Users\artin\Sync\coding\harness-plugins\agy\audit_tokens.py --gemini-api-key "YOUR_KEY"
+python C:\Users\artin\Sync\coding\harness-tools\agy\audit_tokens.py --gemini-api-key "YOUR_KEY"
 
 # 2. 若已設定環境變數 $env:GEMINI_API_KEY，可直接省略參數
-python C:\Users\artin\Sync\coding\harness-plugins\agy\audit_tokens.py
+python C:\Users\artin\Sync\coding\harness-tools\agy\audit_tokens.py
 
 # 3. 手動指定其他基準檔與探針檔
-python C:\Users\artin\Sync\coding\harness-plugins\agy\audit_tokens.py --gemini-api-key "YOUR_KEY" --prompt-file a.txt --probe-prompt-file b.txt
+python C:\Users\artin\Sync\coding\harness-tools\agy\audit_tokens.py --gemini-api-key "YOUR_KEY" --prompt-file a.txt --probe-prompt-file b.txt
 
 # 4. 只看本地抓包與官方 :countTokens 精確拆解、不打真實後端（不消耗 agy 額度）
-python C:\Users\artin\Sync\coding\harness-plugins\agy\audit_tokens.py --gemini-api-key "YOUR_KEY" --skip-real
+python C:\Users\artin\Sync\coding\harness-tools\agy\audit_tokens.py --gemini-api-key "YOUR_KEY" --skip-real
 ```
 
 #### 2. 輸出數值含義說明

@@ -1,10 +1,10 @@
 {
-	"name": "harness-setup-opencode",
+	"name": "harness-tools-opencode",
 	"version": "1.0.0",
 	"description": "OpenCode v2 plugins: chat-trim-context（送出模型請求前清理系統提示）、pwsh-profile-loader（shell spawn 前置 profile 載入）。",
 	"keywords": [
 		"opencode-plugin"
 	],
 	"type": "module",
-	"repository": "git+https://github.com/Artin0123/harness-setup.git"
+	"repository": "git+https://github.com/Artin0123/harness-tools.git"
 }

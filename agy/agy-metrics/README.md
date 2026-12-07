@@ -27,10 +27,10 @@
 
 ```powershell
 # 從 GitHub 倉庫安裝插件
-agy plugin install https://github.com/Artin0123/harness-setup/tree/master/agy/agy-metrics
+agy plugin install https://github.com/Artin0123/harness-tools/tree/master/agy/agy-metrics
 ```
 
-- **安裝油猴腳本**：開啟 [GitHub Raw 油猴腳本](https://raw.githubusercontent.com/Artin0123/harness-setup/master/agy/agy-metrics/agy-metrics-overlay.user.js) 安裝到 Tampermonkey（內建 `@updateURL` / `@downloadURL`）。
+- **安裝油猴腳本**：開啟 [GitHub Raw 油猴腳本](https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js) 安裝到 Tampermonkey（內建 `@updateURL` / `@downloadURL`）。
 - **啟動方式**：
   ```powershell
   # 本機啟動
