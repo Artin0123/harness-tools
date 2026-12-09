@@ -29,7 +29,7 @@ PLUGIN_DATA_DIR = BASE_DIR / "plugin_data" / "agy-metrics"
 QUOTA_DB_PATH = PLUGIN_DATA_DIR / "agy_metrics_quota.db"
 CLOUDCODE_BASE = "https://daily-cloudcode-pa.googleapis.com"
 CLOUDCODE_PROJECT = "aicode-consumers"
-USER_AGENT = "antigravity/1.5.23"
+USER_AGENT = "antigravity/1.5.27"
 DEFAULT_PORT = 4789
 
 # Quota snapshot constants

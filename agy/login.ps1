@@ -1,4 +1,4 @@
-# Antigravity CLI SSH Login Helper
+﻿# Antigravity CLI SSH Login Helper
 $logDir = Join-Path $env:USERPROFILE '.gemini\antigravity-cli\log'
 $existingLogs = @()
 if (Test-Path $logDir) {
@@ -18,7 +18,17 @@ function Get-ShortUrl($url) {
 $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
 if (-not (Test-Path $agy)) {
     $fallbackAgy = Join-Path $env:USERPROFILE '.gemini\bin\agy.exe'
-    if (Test-Path $fallbackAgy) { $agy = $fallbackAgy }
+    if (Test-Path $fallbackAgy) {
+        $agy = $fallbackAgy
+    } else {
+        $cmdAgy = Get-Command agy -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+        if ($cmdAgy) {
+            $agy = $cmdAgy
+        } else {
+            Write-Host "[ERROR] 找不到 agy.exe，請確認已安裝 Antigravity CLI 或已加入 PATH。" -ForegroundColor Red
+            exit 1
+        }
+    }
 }
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo

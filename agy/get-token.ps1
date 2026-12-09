@@ -1,11 +1,16 @@
-﻿# get-agy-token.ps1 - fetch a FRESH Antigravity / Gemini access token to clipboard.
+﻿# get-token.ps1 - fetch a FRESH Antigravity / Gemini access token to clipboard.
 $ErrorActionPreference = 'Stop'
 
 # 1. 定位 agy.exe
 $agy = "$env:LOCALAPPDATA\agy\bin\agy.exe"
 if (-not (Test-Path $agy)) {
   $fallbackAgy = Join-Path $env:USERPROFILE '.gemini\bin\agy.exe'
-  if (Test-Path $fallbackAgy) { $agy = $fallbackAgy } else { throw "agy.exe not found: $agy" }
+  if (Test-Path $fallbackAgy) {
+    $agy = $fallbackAgy
+  } else {
+    $cmdAgy = Get-Command agy -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+    if ($cmdAgy) { $agy = $cmdAgy } else { throw "agy.exe not found in default paths or PATH" }
+  }
 }
 
 # 2. 觸發刷新 (透過 agy models 執行一次認證請求)

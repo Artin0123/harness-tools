@@ -54,7 +54,7 @@ def make_gen_blob(
     total_out: int = 200,
     ttft_s: int = 1,
     stream_s: int = 2,
-    model: str = "gemini-3.8-flash",
+    model: str = "gemini-4-hydrogen-low",
     last_step_index: int = 0,
 ) -> bytes:
     usage = (
@@ -110,12 +110,12 @@ class TestProtobufAndTurns(unittest.TestCase):
     def test_group_by_turns_desc_order_and_streaming_tps(self):
         reqs = [
             {
-                "idx": 0, "lastStepIndex": 0, "model": "gemini-3.8-flash",
+                "idx": 0, "lastStepIndex": 0, "model": "gemini-4-hydrogen-low",
                 "uncachedIn": 100, "cachedIn": 400, "totalOut": 100,
                 "duration": 3.0, "streaming": 2.0, "tps": 50.0,
             },
             {
-                "idx": 1, "lastStepIndex": 1, "model": "gemini-3.8-flash",
+                "idx": 1, "lastStepIndex": 1, "model": "gemini-4-hydrogen-low",
                 "uncachedIn": 50, "cachedIn": 550, "totalOut": 200,
                 "duration": 4.0, "streaming": 2.0, "tps": 100.0,
             },
@@ -217,7 +217,7 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_model_family_first_party_vs_3p(self):
-        self.assertEqual(server.model_family("gemini-3.8-flash"), "gemini")
+        self.assertEqual(server.model_family("gemini-4-hydrogen-low"), "gemini")
         self.assertEqual(server.model_family("Gemini 4 Hydrogen (Medium)"), "gemini")
         self.assertEqual(server.model_family("Orchestrator (Neon)"), "gemini")
         self.assertEqual(server.model_family("claude-opus-4-6"), "3p")
@@ -271,14 +271,14 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
 
         metrics = {
             "id": cid,
-            "latest": {"model": "gemini-3.8-flash"},
+            "latest": {"model": "gemini-4-hydrogen-low"},
             "totals": {"requests": 1, "cachedIn": 800, "totalIn": 1000, "totalOut": 100},
             "turns": [
                 {
                     "turnNo": 1,
                     "stepIdx": 0,
                     "requestCount": 1,
-                    "model": "gemini-3.8-flash",
+                    "model": "gemini-4-hydrogen-low",
                     "durSum": 2.0,
                     "tps": 50.0,
                     "cachedIn": 800,

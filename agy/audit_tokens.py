@@ -1,6 +1,6 @@
-"""Audit script for agy CLI: captures outgoing payloads, counts exact tokens via
-Gemini :countTokens, runs A/B differential probing (p1.txt vs p2.txt) via stream-json,
-and compares expected vs returned tokens & hidden content.
+"""Audit & schema-capture script for agy CLI: captures outgoing payloads (passive --listen
+mode, single-pass --capture-only mode, or A/B differential probing via p1.txt vs p2.txt),
+counts exact tokens via Gemini :countTokens, and compares expected vs returned usage.
 """
 
 import argparse
@@ -49,6 +49,8 @@ class CaptureServerHandler(http.server.BaseHTTPRequestHandler):
     lock = threading.Lock()
     upstream_base: str = ""
     api_key: str = ""
+    save_dir: str = ""
+    save_counter: int = 0
 
     def log_message(self, format: str, *args) -> None:
         pass
@@ -71,8 +73,8 @@ class CaptureServerHandler(http.server.BaseHTTPRequestHandler):
                 {
                     "models": [
                         {
-                            "name": "models/gemini-3.8-flash",
-                            "displayName": "Gemini 3.8 Flash",
+                            "name": "models/gemini-4-hydrogen-low",
+                            "displayName": "Gemini 4 Hydrogen (Low)",
                             "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
                         }
                     ]
@@ -168,6 +170,18 @@ class CaptureServerHandler(http.server.BaseHTTPRequestHandler):
 
         with CaptureServerHandler.lock:
             CaptureServerHandler.captures.append(record)
+            if CaptureServerHandler.save_dir:
+                CaptureServerHandler.save_counter += 1
+                idx = CaptureServerHandler.save_counter
+                os.makedirs(CaptureServerHandler.save_dir, exist_ok=True)
+                out_path = os.path.join(CaptureServerHandler.save_dir, f"capture_{idx:02d}.json")
+                with open(out_path, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {"method": record["method"], "path": record["path"], "body": record["body"]},
+                        f,
+                        indent=2,
+                        ensure_ascii=False,
+                    )
 
 
 def analyze_payload(body: dict[str, Any], raw_prompt: str) -> dict[str, Any]:
@@ -325,10 +339,13 @@ def run_capture_pass(
     disable_slash_commands: bool,
     proxy_upstream: str = "",
     api_key: str = "",
+    save_dir: str = "",
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, int, str]:
     CaptureServerHandler.captures = []
     CaptureServerHandler.upstream_base = proxy_upstream
     CaptureServerHandler.api_key = api_key
+    CaptureServerHandler.save_dir = save_dir
+    CaptureServerHandler.save_counter = 0
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CaptureServerHandler)
     port = server.server_address[1]
@@ -719,26 +736,94 @@ def resolve_prompt_file(path: str) -> str:
     )
 
 
+def print_capture_summary(captures: list[dict[str, Any]], prompt: str, out_dir: str = "") -> None:
+    print("=" * 72)
+    print("AGY SCHEMA CAPTURE SUMMARY")
+    print("=" * 72)
+    print(f"Captured requests: {len(captures)}")
+    for i, cap in enumerate(captures, start=1):
+        pa = analyze_payload(cap["body"], prompt)
+        sec = pa["sections"]
+        tool_names = [d["name"] for d in sec["tools"]["declarations"]]
+        print(f"\n[Capture #{i}] {cap['method']} {cap['path']}")
+        print(f"  - systemInstruction : {sec['systemInstruction']['chars']:,} chars")
+        if sec["systemInstruction"]["xml_blocks"]:
+            top_blocks = sorted(sec["systemInstruction"]["xml_blocks"], key=lambda x: x["chars"], reverse=True)[:8]
+            for b in top_blocks:
+                print(f"      <{b['tag']}>: {b['chars']:,} chars")
+        print(f"  - contents          : {sec['contents']['chars']:,} chars")
+        print(f"  - tools ({sec['tools']['tool_count']:2d})        : {tool_names}")
+        print(f"  - total payload     : {pa['total_payload_chars']:,} chars ({pa['total_payload_bytes']:,} bytes)")
+    if out_dir:
+        print(f"\nSaved capture_XX.json to: {out_dir}")
+    print("=" * 72)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Audit agy outgoing payload vs Gemini :countTokens and real backend usage (A/B file mode)"
+        description="Audit agy outgoing payload vs Gemini :countTokens and real backend usage, or capture schemas locally"
     )
-    parser.add_argument("--model", default="gemini-3.8-flash-low")
+    parser.add_argument("--model", default="gemini-4-hydrogen-low")
     parser.add_argument("--agent", default="build", help="Agent name (default: build; pass '' for default agent)")
     parser.add_argument("--prompt-file", default="p1.txt", help="Baseline UTF-8 .txt file (default: p1.txt)")
     parser.add_argument("--probe-prompt-file", default="p2.txt", help="Probe UTF-8 .txt file (default: p2.txt)")
+    parser.add_argument("--prompt", default="", help="Inline prompt for --capture-only mode (default: 'hii')")
     parser.add_argument("--settings", default="", help="Optional JSON string for --settings")
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--disable-slash-commands", action="store_true")
     parser.add_argument("--skip-real", action="store_true", help="Only run local capture & :countTokens, skip real agy call")
+    parser.add_argument("--capture-only", action="store_true", help="Run a single local schema capture (no Gemini API key needed)")
+    parser.add_argument("--listen", action="store_true", help="Start passive local capture server and save capture_XX.json until Ctrl-C")
+    parser.add_argument("--host", default="127.0.0.1", help="Host to bind in --listen mode (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=0, help="Port to bind in --listen mode (0 picks an ephemeral port)")
     parser.add_argument("--gemini-api-key", default="", help="Gemini API key (required unless GEMINI_API_KEY env var is set)")
     parser.add_argument(
         "--proxy-upstream",
         default="",
         help="Optional upstream Gemini base URL (e.g. https://generativelanguage.googleapis.com) for single-pass exact capture",
     )
-    parser.add_argument("--out-dir", default="", help="Optional directory to save audit_report.json and captured_request.json")
+    parser.add_argument("--out-dir", default="", help="Optional directory to save capture_XX.json / audit_report.json")
     args = parser.parse_args()
+
+    if args.listen:
+        save_dir = args.out_dir or "."
+        CaptureServerHandler.captures = []
+        CaptureServerHandler.upstream_base = ""
+        CaptureServerHandler.api_key = ""
+        CaptureServerHandler.save_dir = save_dir
+        CaptureServerHandler.save_counter = 0
+        server = http.server.ThreadingHTTPServer((args.host, args.port), CaptureServerHandler)
+        actual_port = server.server_address[1]
+        print(f"Listening on http://{args.host}:{actual_port}, saving captures to {save_dir}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        server.server_close()
+        return 0
+
+    if args.capture_only:
+        try:
+            extra_settings = json.loads(args.settings) if args.settings else None
+            agy_exe = find_agy_exe()
+            cap_prompt = args.prompt if args.prompt else "hii"
+            captures, _, cap_rc, cap_err = run_capture_pass(
+                agy_exe=agy_exe,
+                model=args.model,
+                agent=args.agent,
+                prompt=cap_prompt,
+                timeout_s=min(args.timeout, 30) if args.timeout == 120 else args.timeout,
+                extra_settings=extra_settings,
+                disable_slash_commands=args.disable_slash_commands,
+                save_dir=args.out_dir,
+            )
+            if not captures:
+                raise RuntimeError(f"Failed to capture local agy request (rc={cap_rc}): {cap_err}")
+            print_capture_summary(captures, cap_prompt, out_dir=args.out_dir)
+            return cap_rc
+        except (json.JSONDecodeError, RuntimeError) as e:
+            print(f"[ERROR] {e}", file=sys.stderr)
+            return 1
 
     api_key = args.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
     if not api_key or api_key == "dummy-audit-key":

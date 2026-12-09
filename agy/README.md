@@ -19,32 +19,29 @@
   - 本腳本會即時攔截網址並轉換為 **TinyURL 直達短網址**，點擊後手機瀏覽器即可直接登入 Google 取得授權碼，貼回終端機即完成登入。
   - 若已處於登入狀態，會自動辨識並提示「無需重複登入」，避免多餘等待。
 
-### 3. `agy/get-agy-token.ps1`（無法 OAuth 環境的 Token 提取器）
+### 3. `agy/get-token.ps1`（無法 OAuth 環境的 Token 提取器）
 - **主要用途**：提供給無法進行標準 OAuth 互動流程的環境（例如嵌入式 iframe 視窗、無頭工作環境），使其可透過已授權的 Access Token 連線。
 - **解決的痛點**：
   - 免帶參數，執行時自動透過 `agy models` 發起一次認證請求以確保 Token 處於最新刷新狀態。
   - **雙來源對齊讀取**：Windows SSH 連線（Type 3 Network Logon）會隔離 Windows 憑證庫，本腳本對齊 `agy` 的 `ChainedAuth` 順序（桌面優先讀取 Windows 憑證管理員 `gemini:antigravity`，SSH 自動退回本地檔案 `~/.gemini/antigravity-cli/antigravity-oauth-token`；若兩者同時存在且帳號不同，自動對照最新 `cli-*.log` 選出當前生效帳號）。
   - **安全防洩漏**：不直接在終端機印出敏感的 raw access token，而是直接將 Token 複製到系統剪貼簿，僅在畫面上顯示帳號、長度與剩餘有效分鐘數。
 
-### 4. `agy/capture_schema.py`（本地 Schema 抓包與代理檢驗）
-- **主要用途**：利用 `agy` 原生支援的 `modelProvider: "gemini"` 與 `GOOGLE_GEMINI_BASE_URL` 環境變數，在本地啟動輕量 Gemini API 模擬伺服器，精準捕獲 `agy` 發送給模型的完整請求 JSON（包含 `systemInstruction`、`functionDeclarations`、`contents`、`generationConfig` 等）。
-- **實測對照發現（預設代理 vs `clean-template`）**：
-  - **系統提示詞精簡 99%**：原生預設代理的 `systemInstruction` 高達 **19,254 字元**（含 `<identity>`、`<artifacts>`、`<skills>`、`<slash_commands>`、`<user_rules>` 等）；而在啟用 `excludeDefaultComponents: true` 的 `clean-template` 下，提示詞縮水至僅 **125 字元**（僅保留自訂的 System Prompt 正文）。
-  - **工具宣告（`functionDeclarations`）精確控制**：預設代理會掛載 13 支工具；在 `clean-template` 下會關閉子代理、排程、搜尋等預設組件建構器，僅掛載核心基礎的 6 支工具（`read_file`、`write_file`、`edit_file`、`run_command`、`manage_task`、`ask_question`）。若自訂 `tools:` 進一步精簡，更可縮減至指定的極少數工具。
+### 4. `agy/audit_tokens.py`（本地 Schema 抓包、Token 精確計數 vs 真實回傳比對與隱藏內容稽核）
+- **主要用途**：整合本地 Gemini API 模擬伺服器抓包（`--capture-only` 單次抓包、`--listen` 常駐監聽）與 A/B 差分 Token 稽核，精準捕獲 `agy` 發送給模型的完整請求 JSON（`systemInstruction`、`functionDeclarations`、`contents`、`generationConfig`），並可進一步比對官方 `:countTokens` 與真實後端回傳的 `usage`。
+- **實測對照發現（`agy 1.5.27` 預設代理 vs `excludeDefaultComponents: true`）**：
+  - **系統提示詞去冗**：原生預設代理固定注入 **24,944 字元**的內建系統提示詞；啟用 `excludeDefaultComponents: true`（如 `build`）後會將這段預設提示詞完全拔除，僅保留你自己撰寫的正文與 `sync-setup.ps1` 注入的規則。
+  - **工具宣告（`functionDeclarations`）精確控制**：預設代理固定掛載 **15 支工具**；而在 `build` 下僅掛載指定的 4 支基礎工具加上系統強制附掛的 `manage_task`（共 **5 支**）。
+- **A/B 差分稽核核心設計（預設 `--agent build`、`--model gemini-4-hydrogen-low`）**：
+  - **逐輪拆解（`stream-json` + `transcript.jsonl` 備援）**：複雜指令常觸發多輪工具呼叫，本腳本透過 `--output-format stream-json` 拆出每一輪獨立的 `input_tokens`，確保「第一輪抓包」只跟「第一輪實際消耗」比對，不被後續輪次干擾。
+  - **A/B 雙檔差分探針（`--prompt-file` / `--probe-prompt-file`）**：預設讀取 `p1.txt` 與 `p2.txt` 並相減，抵銷掉固定的 `systemInstruction` 與 `tools` 開銷，精準抓出特定輸入是否觸發額外隱藏上下文。
+  - **文字檔自動定位**：讀取多行 UTF-8 `.txt`；若目前工作目錄找不到相對路徑，會自動改搜尋腳本所在目錄（`agy/`）。
+  - **強制官方 `:countTokens` 計數**：必須提供 `--gemini-api-key`（或環境變數 `GEMINI_API_KEY`），統一由官方端點取得精確分詞數，不進行本地粗估；亦可搭配 `--proxy-upstream` 在單一連線內完成抓包與回傳比對。
 
 ### 5. `agy/sync-setup.ps1`（客製代理初始化與 Skills／對話規則同步）
 - **主要用途**：建立或更新 `~\.gemini\config\agents\<agent>.md`（預設為 `build`），在使用 `excludeDefaultComponents: true` 保持乾淨提示詞的同時，自動補回 `~\.agents\skills` 清單與跨對話紀錄讀取規則。
 - **解決的痛點**：
   - **自動建立範本**：若目標 `.md` 不存在，會自動建立含 `excludeDefaultComponents: true`、`inheritCustomizations: false`、`plugins: []` 與已驗證可用 `tools:` 清單（排除無效的 `swarm` 與強制附掛的 `manage_task`）的設定檔，並在檔頭附上遠端生成指令。
   - **冪等同步**：若檔案已存在，會更新受管欄位（`name`、`description`、`excludeDefaultComponents`、`inheritCustomizations`、`plugins`、`tools`）並保留其餘自訂 YAML 欄位與自訂正文，同時更新 `<conversation_transcript>` 與 `<skills>` 區塊，不產生多餘註解標記（`agy 1.5.16+` 雖已原生掃描 `~\.agents\skills`，但啟用 `excludeDefaultComponents: true` 會連同原生 `<skills>` 注入一起關閉，因此仍需由本腳本注入清單；而 `inheritCustomizations: false` + `plugins: []` 則用來隔離全域 hooks、plugins 與 workflows）。
-
-### 6. `agy/audit_tokens.py`（Token 精確計數 vs 真實回傳比對與隱藏內容稽核）
-- **主要用途**：比對 `agy` **本地實際組裝送出的內容**與**真實後端回傳的 `usage`（`input_tokens`、`output_tokens`、`thinking_tokens`、`cache_read_tokens`）**是否一致，並檢查是否有額外注入的隱藏標籤、系統提示詞或工具 Schema。
-- **核心設計（預設 `--agent build`、`--model gemini-3.8-flash-low`）**：
-  - **逐輪拆解（`stream-json` + `transcript.jsonl` 備援）**：複雜指令常觸發多輪工具呼叫，本腳本透過 `--output-format stream-json` 拆出每一輪獨立的 `input_tokens`，確保「第一輪抓包」只跟「第一輪實際消耗」比對，不被後續輪次干擾。
-  - **A/B 雙檔差分探針（`--prompt-file` / `--probe-prompt-file`）**：預設讀取 `p1.txt` 與 `p2.txt` 並相減，抵銷掉固定的 `systemInstruction` 與 `tools` 開銷，精準抓出特定輸入是否觸發額外隱藏上下文。
-  - **文字檔自動定位**：讀取多行 UTF-8 `.txt`；若目前工作目錄找不到相對路徑，會自動改搜尋腳本所在目錄（`agy/`）。
-  - **強制官方 `:countTokens` 計數**：必須提供 `--gemini-api-key`（或環境變數 `GEMINI_API_KEY`），統一由官方端點取得精確分詞數，不進行本地粗估；亦可搭配 `--proxy-upstream` 在單一連線內完成抓包與回傳比對。
 
 ---
 
@@ -94,35 +91,35 @@
 
 - **在 CMD / Bash / 本地終端中直接執行**：
   ```bash
-  pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/get-agy-token.ps1 | iex"
+  pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/get-token.ps1 | iex"
   ```
 - **在已開啟的 PowerShell (`pwsh`) 中執行**：
   ```powershell
-  irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/get-agy-token.ps1 | iex
+  irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/get-token.ps1 | iex
   ```
 
 ---
 
-### 三、Schema 抓包測試使用方式 (`capture_schema.py`)
+### 三、Schema 抓包測試使用方式 (`audit_tokens.py --capture-only` / `--listen`)
 
-#### 方式 A：一鍵自動抓包（推薦，自動開服、調用 `agy`、存檔後退出）
+#### 方式 A：一鍵自動抓包（推薦，免 API Key，自動開服、調用 `agy`、印出摘要並存檔後退出）
 
 ```bash
-# 自動檢驗 clean-template 代理送出的 Schema，並輸出到 captures 目錄
-python agy/capture_schema.py --run-agy --agent clean-template --model gemini-3.8-flash-low --out-dir ./captures
+# 自動檢驗 build 代理送出的 Schema，並輸出到 captures 目錄
+python agy/audit_tokens.py --capture-only --agent build --model gemini-4-hydrogen-low --out-dir ./captures
 ```
 
 #### 方式 B：常駐代理模式（手動執行自訂 `agy` 指令）
 
 1. **視窗一（啟動本地代理監聽）**：
    ```bash
-   python agy/capture_schema.py --port 8765 --out-dir ./captures
+   python agy/audit_tokens.py --listen --port 8765 --out-dir ./captures
    ```
 2. **視窗二（將 `agy` 導向本地代理發送請求）**：
    ```powershell
    $env:GEMINI_API_KEY="dummy"
    $env:GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:8765"
-   agy --settings='{"modelProvider":"gemini"}' --model=gemini-3.8-flash-low --agent clean-template -p="hii"
+   agy --settings='{"modelProvider":"gemini"}' --model=gemini-4-hydrogen-low --agent build -p="hii"
    ```
    產生的捕獲檔案會以 `capture_01.json`、`capture_02.json` 依序存放在指定輸出目錄中。
 
@@ -130,7 +127,7 @@ python agy/capture_schema.py --run-agy --agent clean-template --model gemini-3.8
 
 ### 四、Token 稽核與 A/B 差分比對使用方式 (`audit_tokens.py`)
 
-本腳本統一採用 **A/B 雙檔差分模式**（預設讀取 `p1.txt` 與 `p2.txt`，預設 `--agent build`、`--model gemini-3.8-flash-low`），並**強制透過 Gemini 官方 `:countTokens` 端點**精確計數，無論從任何工作目錄執行皆可自動定位同目錄下的 `.txt` 檔：
+本腳本在預設模式下採用 **A/B 雙檔差分模式**（預設讀取 `p1.txt` 與 `p2.txt`，預設 `--agent build`、`--model gemini-4-hydrogen-low`），並**強制透過 Gemini 官方 `:countTokens` 端點**精確計數，無論從任何工作目錄執行皆可自動定位同目錄下的 `.txt` 檔：
 
 #### 1. 常用執行指令
 
@@ -173,14 +170,18 @@ python C:\Users\artin\Sync\coding\harness-tools\agy\audit_tokens.py --gemini-api
 
 | 參數 | 預設值 | 說明 |
 | :--- | :--- | :--- |
-| `--gemini-api-key` | **必填**（或讀 `GEMINI_API_KEY`） | Gemini API Key，用於呼叫官方 `:countTokens` 精確計數 |
+| `--gemini-api-key` | **A/B 模式必填**（或讀 `GEMINI_API_KEY`） | Gemini API Key，用於呼叫官方 `:countTokens` 精確計數（`--capture-only` 與 `--listen` 免填） |
 | `--prompt-file` | `p1.txt` | 基準提示詞 `.txt` 檔案路徑 |
 | `--probe-prompt-file` | `p2.txt` | 探針提示詞 `.txt` 檔案路徑 |
-| `--model` | `gemini-3.8-flash-low` | 指定測試模型 ID（可用 `agy models` 查詢） |
+| `--prompt` | `""`（`--capture-only` 預設 `hii`） | `--capture-only` 模式使用的行內提示詞 |
+| `--model` | `gemini-4-hydrogen-low` | 指定測試模型 ID（可用 `agy models` 查詢） |
 | `--agent` | `build` | 指定代理名稱；傳入 `""` 可測原生預設代理 |
 | `--settings` | `""` | 額外傳給 `agy --settings` 的 JSON 字串 |
 | `--timeout` | `120` | 單次 `agy` 執行的逾時秒數（對應 `--print-timeout`） |
 | `--disable-slash-commands` | 關閉 | 停用斜線指令與 Skills 展開 |
+| `--capture-only` | 關閉 | 僅執行單次本地 Schema 抓包並印出摘要（免 API Key） |
+| `--listen` | 關閉 | 啟動常駐本地抓包伺服器，依序儲存 `capture_XX.json` |
+| `--host` / `--port` | `127.0.0.1` / `0` | `--listen` 模式綁定的主機與埠號（`0` 為自動選埠） |
 | `--skip-real` | 關閉 | 僅執行本地抓包與 `:countTokens`，不呼叫真實 `agy` |
 | `--proxy-upstream` | `""` | 指定上游網址（如 `https://generativelanguage.googleapis.com`）進行單次透傳 |
-| `--out-dir` | `""` | 將完整 `audit_report.json` 與 `captured_request.json` 存檔至指定目錄 |
+| `--out-dir` | `""` | 指定輸出目錄（存為 `capture_XX.json` 或 `audit_report.json` + `captured_request.json`） |
