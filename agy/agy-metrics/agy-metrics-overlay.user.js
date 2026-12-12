@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         agy-metrics Hub 內嵌遙測監控
 // @namespace    https://github.com/Artin0123/harness-tools
-// @version      3.2.2
-// @description  在 Antigravity Hub 對話框模型選擇器右側內嵌快取命中率指示器，點擊展開模型、帳號、輪次統計與請求前額度，自動對應同主機 4789 後端（支援區網與手機），並為自定義代理補上 /compact 與 /goal 所需的內建 hook。
+// @version      3.3.0
+// @description  在 Antigravity Hub 對話框模型選擇器右側內嵌快取命中率指示器，點擊展開模型、帳號與請求前額度，自動對應同主機 4789 後端（支援區網與手機），並為自定義代理補上 /compact 與 /goal 所需的內建 hook。
 // @updateURL    https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js
 // @match        http://*/*
