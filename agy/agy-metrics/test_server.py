@@ -320,7 +320,6 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         out = tracker.resolve_and_attach_turns(cid, metrics)
         self.assertIsNotNone(out)
         self.assertEqual(out.get("_accountEmail"), "alice@example.com")
-        self.assertFalse(out.get("_has3pQuota"))
         self.assertIsNone(out["turns"][0]["quota5h"])
         self.assertAlmostEqual(out["turns"][0]["quota7d"], 90.0)
 

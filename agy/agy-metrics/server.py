@@ -774,7 +774,6 @@ class QuotaTracker:
         self._last_cli_refresh_ts: float = 0.0
         self._last_token: str | None = None
         self._last_email: str = ""
-        self._has_3p_quota: bool = False
         self._error: str | None = None
         self._version: int = 0
         self._in_flight_ids: set[int] = set()
@@ -900,14 +899,9 @@ class QuotaTracker:
                     curr_email = _norm_email(new_email)
 
         with self._lock:
-            token_changed = bool(token and token != self._last_token)
-            prev_email = _norm_email(self._last_email)
-            email_changed = bool(curr_email and prev_email and curr_email != prev_email)
             self._last_token = token
             if curr_email:
                 self._last_email = curr_email
-            if token_changed or email_changed:
-                self._has_3p_quota = False
 
         if not token:
             with self._lock:
@@ -949,7 +943,6 @@ class QuotaTracker:
 
         with self._lock:
             self._error = None
-            self._has_3p_quota = "3p" in buckets
             if curr_email:
                 self._last_email = curr_email
         return buckets, curr_email
@@ -1022,14 +1015,11 @@ class QuotaTracker:
 
         db_turns_desc = list((metrics or {}).get("turns") or [])
         by_step: dict[int, tuple[str, dict]] = {}
-        cid_has_3p: bool | None = None
         last_account = ""
         for step_idx, ttime, qjson, acct in rows:
             if acct and isinstance(acct, str) and acct.strip():
                 last_account = acct.strip()
             qmap = json.loads(qjson) if qjson else {}
-            if qmap:
-                cid_has_3p = "3p" in qmap
             by_step[int(step_idx)] = (ttime, qmap)
 
         max_confirmed_step_idx = max(
@@ -1042,21 +1032,19 @@ class QuotaTracker:
             if sidx > max_confirmed_step_idx
         ]
 
-        def _windows(qmap: dict, model_name: str) -> tuple[float | None, float | None, float | None]:
+        def _windows(qmap: dict, model_name: str) -> tuple[float | None, float | None]:
             val = qmap.get(model_family(model_name))
-            if isinstance(val, dict):
-                q5 = round(float(val["5h"]) * 100.0, 4) if isinstance(val.get("5h"), (int, float)) else None
-                q7 = round(float(val["7d"]) * 100.0, 4) if isinstance(val.get("7d"), (int, float)) else None
-                return q5, q7, None
-            if isinstance(val, (int, float)):
-                return None, None, round(float(val) * 100.0, 4)
-            return None, None, None
+            if not isinstance(val, dict):
+                return None, None
+            q5 = round(float(val["5h"]) * 100.0, 4) if isinstance(val.get("5h"), (int, float)) else None
+            q7 = round(float(val["7d"]) * 100.0, 4) if isinstance(val.get("7d"), (int, float)) else None
+            return q5, q7
 
         base_model = ((metrics or {}).get("latest") or {}).get("model") or ""
         turns_out: list[dict] = []
         base_turn_no = len(db_turns_desc)
         for offset, (sidx, ttime, qmap) in enumerate(reversed(still_pending)):
-            q5, q7, qleg = _windows(qmap, base_model) if base_model else (None, None, None)
+            q5, q7 = _windows(qmap, base_model) if base_model else (None, None)
             turns_out.append({
                 "turnNo": base_turn_no + len(still_pending) - offset,
                 "stepIdx": sidx,
@@ -1066,7 +1054,6 @@ class QuotaTracker:
                 "totalOut": None, "time": ttime,
                 "quota5h": q5,
                 "quota7d": q7,
-                "quotaPct": qleg,
             })
         for t in db_turns_desc:
             t_obj = dict(t)
@@ -1074,18 +1061,15 @@ class QuotaTracker:
             entry = by_step.get(int(sidx)) if sidx is not None else None
             m_name = t.get("model") or base_model
             if entry is not None and m_name:
-                q5, q7, qleg = _windows(entry[1], m_name)
+                q5, q7 = _windows(entry[1], m_name)
                 t_obj["quota5h"] = q5
                 t_obj["quota7d"] = q7
-                t_obj["quotaPct"] = qleg
             turns_out.append(t_obj)
 
         out = dict(metrics) if metrics else {
             "id": cid, "latest": None, "totals": None, "turns": [],
         }
         out["turns"] = turns_out
-        if cid_has_3p is not None:
-            out["_has3pQuota"] = cid_has_3p
         if last_account:
             out["_accountEmail"] = last_account
         return out
@@ -1093,10 +1077,6 @@ class QuotaTracker:
     def error(self) -> str | None:
         with self._lock:
             return self._error
-
-    def has_3p_quota(self) -> bool:
-        with self._lock:
-            return self._has_3p_quota
 
     def version(self) -> int:
         with self._lock:
@@ -1219,11 +1199,6 @@ def get_active_payload(requested_cid: str = "") -> dict:
 
     metrics = inspect_conversation(cid) if cid else None
     resolved_metrics = QUOTA_TRACKER.resolve_and_attach_turns(cid, metrics)
-    cid_has_3p = (
-        resolved_metrics.pop("_has3pQuota", None)
-        if isinstance(resolved_metrics, dict)
-        else None
-    )
     account_email = (
         resolved_metrics.pop("_accountEmail", "")
         if isinstance(resolved_metrics, dict)
@@ -1236,7 +1211,6 @@ def get_active_payload(requested_cid: str = "") -> dict:
         "accountEmail": account_email,
         "quota": {
             "error": QUOTA_TRACKER.error(),
-            "has3pQuota": QUOTA_TRACKER.has_3p_quota() if cid_has_3p is None else cid_has_3p,
         },
     }
 
