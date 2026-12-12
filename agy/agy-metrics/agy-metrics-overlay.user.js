@@ -773,9 +773,8 @@
       const convId = lastData.conversation?.id || '';
       const accountEmail = lastData.accountEmail || '';
       const displayErr = q.error || '';
-      const has3pQuota = Boolean(q.has3pQuota);
-      const turnQuotaKey = turns.map((tr) => `${tr.pending ? 1 : 0}:${tr.requestCount ?? ''}:${tr.time || ''}:${tr.quotaPct ?? ''}`).join(',');
-      const renderKey = `${convId}|${t?.requests || 0}|${t?.totalIn || 0}|${t?.cachedIn || 0}|${l?.model || ''}|${accountEmail}|${has3pQuota}|${turnQuotaKey}|${displayErr}`;
+      const turnQuotaKey = turns.map((tr) => `${tr.pending ? 1 : 0}:${tr.requestCount ?? ''}:${tr.time || ''}:${tr.quota5h ?? ''}:${tr.quota7d ?? ''}:${tr.quotaPct ?? ''}`).join(',');
+      const renderKey = `${convId}|${t?.requests || 0}|${t?.totalIn || 0}|${t?.cachedIn || 0}|${l?.model || ''}|${accountEmail}|${turnQuotaKey}|${displayErr}`;
       if (renderKey === lastRenderKey) return;
       lastRenderKey = renderKey;
 
@@ -802,9 +801,16 @@
       );
 
       const fmtPct = (v) => {
-        if (v == null) return '—';
+        if (v == null) return '-';
         const r = Math.round((Number(v) + Number.EPSILON) * 100) / 100;
         return `${r.toFixed(2)}%`;
+      };
+
+      const fmtQuotaCell = (tr) => {
+        if (tr.quota5h == null && tr.quota7d == null) {
+          return tr.quotaPct != null ? fmtPct(tr.quotaPct) : '—';
+        }
+        return `${fmtPct(tr.quota5h)} / ${fmtPct(tr.quota7d)}`;
       };
 
       const tableHead = h('div', { className: 'table-head' },
@@ -818,7 +824,7 @@
               h('th', null, 'TPS'),
               h('th', null, '輸入 (已快取)'),
               h('th', null, '輸出'),
-              h('th', null, has3pQuota ? '請求前額度 (5h)' : '請求前額度')
+              h('th', null, '請求前額度 (5h / 7d)')
             )
           )
         )
@@ -837,7 +843,7 @@
                   h('td', null, tr.tps ? tr.tps.toFixed(1) : '—'),
                   h('td', null, tr.totalIn != null ? `${fmtTok(tr.totalIn)} (${fmtTok(tr.cachedIn)})` : '—'),
                   h('td', null, tr.totalOut != null ? fmtTok(tr.totalOut) : '—'),
-                  h('td', null, fmtPct(tr.quotaPct))
+                  h('td', null, fmtQuotaCell(tr))
                 )
               )
               : [h('tr', null, h('td', { colspan: '7' }, '尚無請求紀錄'))]

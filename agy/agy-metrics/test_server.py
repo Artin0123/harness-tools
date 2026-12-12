@@ -224,18 +224,43 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         self.assertEqual(server.model_family("gpt-5"), "3p")
         self.assertEqual(server.model_family("future-vendor-model"), "3p")
 
-    def test_parse_available_models_quota(self):
+    def test_parse_quota_summary_and_proto3_zero(self):
         payload = {
-            "models": {
-                "gemini-4-neon": {"quotaInfo": {"remainingFraction": 0.9915}},
-                "orchestrator-neon": {"quotaInfo": {"remainingFraction": 0.9915}},
-                "tab_autocomplete": {"quotaInfo": {"remainingFraction": 0.1}},
-                "claude-opus-5-5": {"quotaInfo": {"remainingFraction": 0.80}},
-            }
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.9915},
+                        {"bucketId": "gemini-weekly", "window": "weekly", "resetTime": "2026-12-18T00:00:00Z"},
+                    ],
+                },
+                {
+                    "displayName": "Claude and GPT models",
+                    "buckets": [
+                        {"bucketId": "3p-5h", "window": "5h", "remainingFraction": 0.80},
+                        {"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.50},
+                    ],
+                },
+            ]
         }
-        buckets = server.parse_available_models_quota(payload)
-        self.assertAlmostEqual(buckets["gemini"], 0.9915)
-        self.assertAlmostEqual(buckets["3p"], 0.80)
+        buckets = server.parse_quota_summary(payload)
+        self.assertAlmostEqual(buckets["gemini"]["5h"], 0.9915)
+        self.assertAlmostEqual(buckets["gemini"]["7d"], 0.0)
+        self.assertAlmostEqual(buckets["3p"]["5h"], 0.80)
+        self.assertAlmostEqual(buckets["3p"]["7d"], 0.50)
+
+    def test_hub_user_agent_parsing_and_fallback(self):
+        self.assertEqual(
+            server._parse_latest_hub_version('[{"version":"2.40.0","execution_id":"123"}]'),
+            "2.40.0",
+        )
+        self.assertIsNone(server._parse_latest_hub_version("invalid"))
+        with (
+            mock.patch.object(server, "_HUB_UA_CACHE", None),
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=OSError("offline")),
+        ):
+            ua = server.get_hub_user_agent()
+            self.assertIn(f"antigravity/hub/{server._DEFAULT_HUB_VERSION}", ua)
 
     def test_db_schema_has_step_idx_and_unique_constraint(self):
         tracker = server.QuotaTracker(self.db_path)
@@ -251,11 +276,15 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
     def test_record_fetch_and_resolve_via_cloudcode(self):
         cid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         tracker = server.QuotaTracker(self.db_path)
-        fake_models_resp = {
-            "models": {
-                "gemini-4-neon": {"quotaInfo": {"remainingFraction": 0.85}},
-                "claude-sonnet-4-6": {"quotaInfo": {"remainingFraction": 0.90}},
-            }
+        fake_summary_resp = {
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.90},
+                    ],
+                }
+            ]
         }
         with (
             mock.patch.object(
@@ -263,7 +292,7 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
                 "read_oauth_token",
                 return_value=("tok-123", "2099-01-01T00:00:00Z", "Alice@Example.com"),
             ),
-            mock.patch.object(tracker, "_post_v1", return_value=fake_models_resp),
+            mock.patch.object(tracker, "_post_quota_summary", return_value=fake_summary_resp),
         ):
             row_id = tracker.record_pending_turn(cid, 0, 1700000000.0, "12/03 18:00")
             self.assertTrue(tracker.fetch_for_pending(row_id))
@@ -291,8 +320,9 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         out = tracker.resolve_and_attach_turns(cid, metrics)
         self.assertIsNotNone(out)
         self.assertEqual(out.get("_accountEmail"), "alice@example.com")
-        self.assertTrue(out.get("_has3pQuota"))
-        self.assertAlmostEqual(out["turns"][0]["quotaPct"], 85.0)
+        self.assertFalse(out.get("_has3pQuota"))
+        self.assertIsNone(out["turns"][0]["quota5h"])
+        self.assertAlmostEqual(out["turns"][0]["quota7d"], 90.0)
 
     def test_step_idx_binds_even_with_cross_minute_delay_and_out_of_order_next_turn(self):
         cid = "aaaaaaaa-bbbb-cccc-dddd-ffffffffffff"
@@ -305,10 +335,10 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
             ),
             mock.patch.object(
                 tracker,
-                "_post_v1",
+                "_post_quota_summary",
                 side_effect=[
-                    {"models": {"gemini-4-neon": {"quotaInfo": {"remainingFraction": 0.81}}}},
-                    {"models": {"gemini-4-neon": {"quotaInfo": {"remainingFraction": 0.79}}}},
+                    {"groups": [{"displayName": "Gemini Models", "buckets": [{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.81}, {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.60}]}]},
+                    {"groups": [{"displayName": "Gemini Models", "buckets": [{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.79}, {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.59}]}]},
                 ],
             ),
         ):
@@ -339,8 +369,10 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         }
         out = tracker.resolve_and_attach_turns(cid, metrics)
         self.assertEqual(len(out["turns"]), 2)
-        self.assertAlmostEqual(out["turns"][0]["quotaPct"], 79.0)
-        self.assertAlmostEqual(out["turns"][1]["quotaPct"], 81.0)
+        self.assertAlmostEqual(out["turns"][0]["quota5h"], 79.0)
+        self.assertAlmostEqual(out["turns"][0]["quota7d"], 59.0)
+        self.assertAlmostEqual(out["turns"][1]["quota5h"], 81.0)
+        self.assertAlmostEqual(out["turns"][1]["quota7d"], 60.0)
 
     def test_fetch_handles_missing_token_gracefully(self):
         cid = "11111111-2222-3333-4444-555555555555"
@@ -357,13 +389,13 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         calls = {"n": 0}
         created_errs = []
 
-        def fake_post(_path, token, _payload):
+        def fake_post(token):
             calls["n"] += 1
             if token == "expired-tok":
                 err = urllib.error.HTTPError("https://example", 401, "Unauthorized", {}, None)
                 created_errs.append(err)
                 raise err
-            return {"models": {"gemini-4-neon": {"quotaInfo": {"remainingFraction": 0.75}}}}
+            return {"groups": [{"displayName": "Gemini Models", "buckets": [{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.75}]}]}
 
         try:
             with (
@@ -371,13 +403,13 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
                     server,
                     "read_oauth_token",
                     side_effect=[
-                        ("expired-tok", "2020-01-01T00:00:00Z", "alice@example.com"),
-                        ("expired-tok", "2020-01-01T00:00:00Z", "alice@example.com"),
+                        ("expired-tok", "2099-01-01T00:00:00Z", "alice@example.com"),
+                        ("expired-tok", "2099-01-01T00:00:00Z", "alice@example.com"),
                         ("fresh-tok", "2099-01-01T00:00:00Z", "alice@example.com"),
                     ],
                 ),
                 mock.patch.object(server, "trigger_agy_token_refresh", return_value=True),
-                mock.patch.object(tracker, "_post_v1", side_effect=fake_post),
+                mock.patch.object(tracker, "_post_quota_summary", side_effect=fake_post),
             ):
                 row_id = tracker.record_pending_turn(cid, 0, 1700000000.0, "12/03 18:02")
                 self.assertTrue(tracker.fetch_for_pending(row_id))
@@ -385,6 +417,48 @@ class TestQuotaTrackerAndCloudCode(unittest.TestCase):
         finally:
             for err in created_errs:
                 err.close()
+
+    def test_fetch_proactively_refreshes_expiring_token_and_falls_back_to_sandbox(self):
+        cid = "44444444-5555-6666-7777-888888888888"
+        tracker = server.QuotaTracker(self.db_path)
+        seen_urls = []
+
+        class _FakeResp:
+            def __init__(self, body):
+                self._body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(self._body).encode("utf-8")
+
+        def fake_urlopen(req, timeout=10):
+            seen_urls.append(req.full_url)
+            if len(seen_urls) == 1:
+                raise urllib.error.URLError("daily down")
+            return _FakeResp({"groups": [{"displayName": "Gemini Models", "buckets": [{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.88}]}]})
+
+        with (
+            mock.patch.object(
+                server,
+                "read_oauth_token",
+                side_effect=[
+                    ("expiring-tok", "2020-01-01T00:00:00Z", "alice@example.com"),
+                    ("expiring-tok", "2020-01-01T00:00:00Z", "alice@example.com"),
+                    ("fresh-tok", "2099-01-01T00:00:00Z", "alice@example.com"),
+                ],
+            ),
+            mock.patch.object(server, "trigger_agy_token_refresh", return_value=True),
+            mock.patch.object(server, "get_hub_user_agent", return_value="antigravity/hub/2.40.0"),
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=fake_urlopen),
+        ):
+            row_id = tracker.record_pending_turn(cid, 0, 1700000000.0, "12/03 18:03")
+            self.assertTrue(tracker.fetch_for_pending(row_id))
+        self.assertEqual(seen_urls, list(server.QUOTA_SUMMARY_ENDPOINTS))
 
     def test_sync_auth_state_clears_error_on_new_token(self):
         tracker = server.QuotaTracker(self.db_path)

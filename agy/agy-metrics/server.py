@@ -27,14 +27,22 @@ from urllib.parse import parse_qs, urlparse
 BASE_DIR = Path.home() / ".gemini" / "antigravity-cli"
 PLUGIN_DATA_DIR = BASE_DIR / "plugin_data" / "agy-metrics"
 QUOTA_DB_PATH = PLUGIN_DATA_DIR / "agy_metrics_quota.db"
-CLOUDCODE_BASE = "https://daily-cloudcode-pa.googleapis.com"
+QUOTA_SUMMARY_ENDPOINTS = (
+    "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
+)
 CLOUDCODE_PROJECT = "aicode-consumers"
-USER_AGENT = "antigravity/1.5.27"
+HUB_RELEASES_URL = "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases"
+_DEFAULT_HUB_VERSION = "2.40.0"
+_DEFAULT_HUB_CL = "1026637980"
+_HUB_RELEASE_TTL_SEC = 6 * 3600
+_HUB_UA_LOCK = threading.Lock()
+_HUB_UA_CACHE: tuple[float, str] | None = None
+_HUB_VER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 DEFAULT_PORT = 4789
 
 # Quota snapshot constants
 WATCHER_POLL_INTERVAL_SEC = 0.5
-QUOTA_RETRY_DELAYS_SEC = (2.0,)  # max 1 retry, 2s interval
 _USER_INPUT_STEP_TYPE = 14
 
 _ANSI_RE = re.compile(
@@ -528,31 +536,93 @@ def trigger_agy_token_refresh(timeout: float = 12.0) -> bool:
         return False
 
 
+def _format_hub_user_agent(version: str) -> str:
+    os_type = "windows" if os.name == "nt" else "linux"
+    return f"antigravity/hub/{version} (aidev_client; os_type={os_type}; arch=amd64; cl={_DEFAULT_HUB_CL})"
+
+
+def _parse_latest_hub_version(raw: str) -> str | None:
+    try:
+        items = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ver = str(item.get("version") or "").strip()
+        if _HUB_VER_RE.match(ver):
+            return ver
+    return None
+
+
+def get_hub_user_agent() -> str:
+    global _HUB_UA_CACHE
+    now = time.monotonic()
+    with _HUB_UA_LOCK:
+        if _HUB_UA_CACHE and (now - _HUB_UA_CACHE[0]) < _HUB_RELEASE_TTL_SEC:
+            return _HUB_UA_CACHE[1]
+        cached_ua = _HUB_UA_CACHE[1] if _HUB_UA_CACHE else None
+
+    ver = None
+    try:
+        req = urllib.request.Request(HUB_RELEASES_URL, method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            ver = _parse_latest_hub_version(resp.read().decode("utf-8", errors="ignore"))
+    except Exception:
+        ver = None
+
+    ua = _format_hub_user_agent(ver) if ver else (cached_ua or _format_hub_user_agent(_DEFAULT_HUB_VERSION))
+    if ver or cached_ua:
+        with _HUB_UA_LOCK:
+            _HUB_UA_CACHE = (now, ua)
+    return ua
+
+
 def model_family(model_name: str) -> str:
     """Quota is shared per family: 'gemini' (Google first-party) or '3p' (third-party)."""
     low = (model_name or "").lower()
     return "gemini" if ("gemini" in low or "orchestrator" in low) else "3p"
 
 
-def parse_available_models_quota(data: dict | None) -> dict[str, float]:
-    """Map CloudCode fetchAvailableModels response to {"gemini": float, "3p": float}."""
-    out: dict[str, float] = {}
-    models = (data or {}).get("models")
-    if not isinstance(models, dict):
+def parse_quota_summary(data: dict | None) -> dict[str, dict[str, float]]:
+    """Map CloudCode retrieveUserQuotaSummary response to {'gemini': {'5h': ..., '7d': ...}, '3p': {...}}."""
+    out: dict[str, dict[str, float]] = {}
+    groups = (data or {}).get("groups")
+    if not isinstance(groups, list):
         return out
-    for model_id, info in models.items():
-        if not isinstance(info, dict):
+    for g in groups:
+        if not isinstance(g, dict):
             continue
-        low = str(model_id).lower()
-        if low.startswith("tab_") or low.endswith("-disabled"):
-            continue
-        qi = info.get("quotaInfo")
-        if not isinstance(qi, dict):
-            continue
-        frac = qi.get("remainingFraction")
-        if frac is None:
-            continue
-        out.setdefault(model_family(low), float(frac))
+        gname = str(g.get("displayName") or "").lower()
+        for b in g.get("buckets") or []:
+            if not isinstance(b, dict):
+                continue
+            bid = str(b.get("bucketId") or "").lower()
+            win = str(b.get("window") or "").lower()
+            bname = str(b.get("displayName") or "").lower()
+            reset_time = str(b.get("resetTime") or "").strip()
+            frac = b.get("remainingFraction")
+            if isinstance(frac, (int, float)):
+                val = max(0.0, min(1.0, float(frac)))
+            elif reset_time or (bid and win):
+                val = 0.0
+            else:
+                continue
+
+            is_claude = any(k in gname for k in ("claude", "gpt")) or bid.startswith("3p") or "claude" in bid
+            is_gemini = (not is_claude) and ("gemini" in gname or bid.startswith("gemini"))
+            if not (is_claude or is_gemini):
+                continue
+            fam = "3p" if is_claude else "gemini"
+
+            is_5h = win == "5h" or "5h" in bid or "five hour" in bname
+            is_7d = win in ("weekly", "7d") or "weekly" in bid or "7d" in bid or "weekly" in bname
+            if is_5h:
+                out.setdefault(fam, {})["5h"] = val
+            if is_7d:
+                out.setdefault(fam, {})["7d"] = val
     return out
 
 
@@ -695,7 +765,7 @@ class ConversationStepWatcher:
 
 
 class QuotaTracker:
-    """Event-driven pre-request quota & account tracker backed by CloudCode fetchAvailableModels and SQLite."""
+    """Event-driven pre-request quota & account tracker backed by CloudCode retrieveUserQuotaSummary and SQLite."""
 
     def __init__(self, db_path: Path):
         self.db_path = db_path
@@ -765,27 +835,37 @@ class QuotaTracker:
             self._version += 1
         return True
 
-    def _post_v1(self, path: str, token: str, payload: dict) -> dict:
-        req = urllib.request.Request(
-            f"{CLOUDCODE_BASE}{path}",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-                "User-Agent": USER_AGENT,
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+    def _post_quota_summary(self, token: str) -> dict:
+        body = json.dumps({"project": CLOUDCODE_PROJECT}).encode("utf-8")
+        ua = get_hub_user_agent()
+        last_err: Exception | None = None
+        for url in QUOTA_SUMMARY_ENDPOINTS:
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "User-Agent": ua,
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    raise
+                last_err = e
+            except Exception as e:
+                last_err = e
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("No quota summary endpoints configured")
 
-    def _fetch_buckets(self, token: str) -> dict[str, float]:
-        data = self._post_v1(
-            "/v1internal:fetchAvailableModels",
-            token,
-            {"project": CLOUDCODE_PROJECT},
-        )
-        return parse_available_models_quota(data)
+    def _fetch_buckets(self, token: str) -> dict[str, dict[str, float]]:
+        data = self._post_quota_summary(token)
+        return parse_quota_summary(data)
 
     def _try_cli_refresh_token(
         self, stale_token: str
@@ -806,9 +886,19 @@ class QuotaTracker:
                 return (tok, exp, email)
             return (None, None, None)
 
-    def _fetch_snapshot(self) -> tuple[dict[str, float] | None, str]:
-        token, _, email = read_oauth_token()
+    def _fetch_snapshot(self) -> tuple[dict[str, dict[str, float]] | None, str]:
+        token, exp_iso, email = read_oauth_token()
         curr_email = _norm_email(email)
+        pre_refreshed = False
+        exp_ts = _parse_iso_ts(exp_iso)
+        if token and exp_ts > 0.0 and exp_ts <= time.time() + 120.0:
+            new_tok, _, new_email = self._try_cli_refresh_token(token)
+            if new_tok:
+                token = new_tok
+                pre_refreshed = True
+                if new_email:
+                    curr_email = _norm_email(new_email)
+
         with self._lock:
             token_changed = bool(token and token != self._last_token)
             prev_email = _norm_email(self._last_email)
@@ -821,15 +911,15 @@ class QuotaTracker:
 
         if not token:
             with self._lock:
-                self._error = "找不到 OAuth Token（請先啟動 agy 登入）"
+                self._error = "找不到 OAuth Token"
             return None, curr_email
 
-        buckets: dict[str, float] = {}
+        buckets: dict[str, dict[str, float]] = {}
         err_msg: str | None = None
         try:
             buckets = self._fetch_buckets(token)
         except urllib.error.HTTPError as e:
-            if e.code == 401:
+            if e.code == 401 and not pre_refreshed:
                 new_tok, _, new_email = self._try_cli_refresh_token(token)
                 if new_tok:
                     token = new_tok
@@ -842,15 +932,15 @@ class QuotaTracker:
                     try:
                         buckets = self._fetch_buckets(token)
                     except urllib.error.HTTPError as e2:
-                        err_msg = f"Quota API HTTP {e2.code}"
-                    except Exception as e2:
-                        err_msg = f"Quota API 錯誤: {e2}"
+                        err_msg = f"HTTP {e2.code}"
+                    except Exception:
+                        err_msg = "連線失敗"
                 else:
-                    err_msg = "Token 已過期（自動刷新失敗，請重新登入 agy）"
+                    err_msg = "Token 刷新失敗"
             else:
-                err_msg = f"Quota API HTTP {e.code}"
-        except Exception as e:
-            err_msg = f"Quota API 錯誤: {e}"
+                err_msg = f"HTTP {e.code}"
+        except Exception:
+            err_msg = "連線失敗"
 
         if err_msg:
             with self._lock:
@@ -892,7 +982,7 @@ class QuotaTracker:
         return row_id
 
     def fetch_for_pending(self, row_id: int) -> bool:
-        """Fetch pre-request remaining quota from CloudCode fetchAvailableModels and account email from local OAuth token."""
+        """Fetch pre-request remaining quota from CloudCode retrieveUserQuotaSummary and account email from local OAuth token."""
         buckets, email = self._fetch_snapshot()
         if not buckets:
             with self._lock:
@@ -952,14 +1042,21 @@ class QuotaTracker:
             if sidx > max_confirmed_step_idx
         ]
 
-        def _pct(qmap: dict, model_name: str) -> float | None:
+        def _windows(qmap: dict, model_name: str) -> tuple[float | None, float | None, float | None]:
             val = qmap.get(model_family(model_name))
-            return round(val * 100.0, 4) if val is not None else None
+            if isinstance(val, dict):
+                q5 = round(float(val["5h"]) * 100.0, 4) if isinstance(val.get("5h"), (int, float)) else None
+                q7 = round(float(val["7d"]) * 100.0, 4) if isinstance(val.get("7d"), (int, float)) else None
+                return q5, q7, None
+            if isinstance(val, (int, float)):
+                return None, None, round(float(val) * 100.0, 4)
+            return None, None, None
 
         base_model = ((metrics or {}).get("latest") or {}).get("model") or ""
         turns_out: list[dict] = []
         base_turn_no = len(db_turns_desc)
         for offset, (sidx, ttime, qmap) in enumerate(reversed(still_pending)):
+            q5, q7, qleg = _windows(qmap, base_model) if base_model else (None, None, None)
             turns_out.append({
                 "turnNo": base_turn_no + len(still_pending) - offset,
                 "stepIdx": sidx,
@@ -967,7 +1064,9 @@ class QuotaTracker:
                 "requestCount": 1,
                 "durSum": None, "tps": None, "cachedIn": None, "totalIn": None,
                 "totalOut": None, "time": ttime,
-                "quotaPct": _pct(qmap, base_model) if base_model else None,
+                "quota5h": q5,
+                "quota7d": q7,
+                "quotaPct": qleg,
             })
         for t in db_turns_desc:
             t_obj = dict(t)
@@ -975,7 +1074,10 @@ class QuotaTracker:
             entry = by_step.get(int(sidx)) if sidx is not None else None
             m_name = t.get("model") or base_model
             if entry is not None and m_name:
-                t_obj["quotaPct"] = _pct(entry[1], m_name)
+                q5, q7, qleg = _windows(entry[1], m_name)
+                t_obj["quota5h"] = q5
+                t_obj["quota7d"] = q7
+                t_obj["quotaPct"] = qleg
             turns_out.append(t_obj)
 
         out = dict(metrics) if metrics else {
@@ -1083,12 +1185,7 @@ def start_quota_watcher() -> None:
 
     def _fetch_worker(row_id: int) -> None:
         try:
-            if QUOTA_TRACKER.fetch_for_pending(row_id):
-                return
-            for delay in QUOTA_RETRY_DELAYS_SEC:
-                time.sleep(delay)
-                if QUOTA_TRACKER.fetch_for_pending(row_id):
-                    return
+            QUOTA_TRACKER.fetch_for_pending(row_id)
         except Exception:
             pass
         finally:
