@@ -410,6 +410,52 @@ def run_real_pass(
     return stream_parsed, proc.returncode, proc.stderr.strip()
 
 
+def load_agent_allowed_tools(agent: str) -> set[str] | None:
+    """Parse tools whitelist from ~/.gemini/config/agents/<agent>.md frontmatter if present."""
+    user_profile = os.environ.get("USERPROFILE", "")
+    if not user_profile or not agent:
+        return None
+    path = os.path.join(user_profile, ".gemini", "config", "agents", f"{agent}.md")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    if not lines or lines[0].strip() != "---":
+        return None
+
+    in_tools = False
+    found_tools_key = False
+    allowed: set[str] = set()
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped == "---":
+            break
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not line[0].isspace():
+            if re.match(r"^tools\s*:\s*\[\s*\]", stripped):
+                return set()
+            if re.match(r"^tools\s*:", stripped):
+                in_tools = True
+                found_tools_key = True
+                continue
+            in_tools = False
+            continue
+        if in_tools and stripped.startswith("-"):
+            item = stripped[1:].split("#", 1)[0].strip().strip("'\"")
+            if item:
+                allowed.add(item)
+
+    if not found_tools_key:
+        return None
+    if "run_command" in allowed:
+        allowed.add("manage_task")
+    return allowed
+
+
 def read_transcript(conversation_id: str) -> list[dict[str, Any]]:
     user_profile = os.environ.get("USERPROFILE", "")
     if not user_profile or not conversation_id:
@@ -497,7 +543,7 @@ def run_single_audit(
 
     real_run = None
     transcript: list[dict[str, Any]] = []
-    comparison: dict[str, Any] = {"findings": []}
+    comparison: dict[str, Any] = {"findings": [], "notes": []}
 
     stream_data = proxy_stream if proxy_upstream else None
     if not skip_real and not proxy_upstream:
@@ -542,48 +588,72 @@ def run_single_audit(
 
         turn1_usage = step_usages[0]["usage"] if step_usages else res.get("usage", {})
         total_usage = res.get("usage", {})
-        turn1_in = turn1_usage.get("input_tokens")
-        total_in = total_usage.get("input_tokens") or sum(su["usage"].get("input_tokens", 0) for su in step_usages)
+        turn1_raw_in = turn1_usage.get("input_tokens") or 0
+        turn1_cache = turn1_usage.get("cache_read_tokens") or 0
+        turn1_in = turn1_raw_in + turn1_cache
+        total_in = (
+            (total_usage.get("input_tokens") or sum(su["usage"].get("input_tokens", 0) for su in step_usages))
+            + (total_usage.get("cache_read_tokens") or sum(su["usage"].get("cache_read_tokens", 0) for su in step_usages))
+        )
 
         if isinstance(turn1_in, int) and turn1_in > 0:
             diff_off = turn1_in - total_exact
             comparison["turn1_input_tokens"] = turn1_in
+            comparison["turn1_non_cached_input_tokens"] = turn1_raw_in
+            comparison["turn1_cache_read_tokens"] = turn1_cache
             comparison["total_input_tokens"] = total_in
             comparison["diff_vs_official"] = diff_off
             comparison["chars_per_actual_token"] = payload_analysis["total_payload_chars"] / turn1_in
 
             if abs(diff_off) > 100:
                 comparison["findings"].append(
-                    f"Official countTokens ({total_exact:,}) differs from Turn 1 input_tokens ({turn1_in:,}) by {diff_off:+,} tokens — possible server-side prompt/context injection!"
+                    f"Official countTokens ({total_exact:,}) differs from Turn 1 total input ({turn1_in:,}) by {diff_off:+,} tokens — possible server-side prompt/context injection or provider/tokenizer difference."
                 )
 
             init_tools = (stream_data.get("init") or {}).get("tools", [])
-            sent_tools = payload_analysis["sections"]["tools"]["tool_count"]
-            if init_tools and len(init_tools) != sent_tools:
+            sent_tool_names = [d["name"] for d in payload_analysis["sections"]["tools"]["declarations"]]
+            sent_tools = len(sent_tool_names)
+            allowed_tools = load_agent_allowed_tools(agent)
+            if allowed_tools is not None:
+                unexpected_tools = [t for t in sent_tool_names if t not in allowed_tools]
+                if unexpected_tools:
+                    comparison["findings"].append(
+                        f"Unexpected tools sent outside agent '{agent}' whitelist: {unexpected_tools}"
+                    )
+                else:
+                    comparison["notes"].append(
+                        f"Tools match agent '{agent}' whitelist ({sent_tools} declarations: {', '.join(sent_tool_names)})."
+                    )
+            elif init_tools and sent_tools > len(init_tools):
                 comparison["findings"].append(
-                    f"Tool count mismatch: init reported {len(init_tools)} tools, but payload sent {sent_tools} functionDeclarations."
+                    f"Payload sent more tools ({sent_tools}) than init reported ({len(init_tools)})."
+                )
+
+            if init_tools and len(init_tools) != sent_tools:
+                comparison["notes"].append(
+                    f"Init lists {len(init_tools)} built-in engine tools; payload sent {sent_tools} functionDeclarations (filtered by agent/config)."
                 )
 
             if payload_analysis["sections"]["contents"]["injected_tags"]:
                 tags = [t["tag"] for t in payload_analysis["sections"]["contents"]["injected_tags"]]
-                comparison["findings"].append(f"User prompt wrapped in contents with tags: {tags}")
+                comparison["notes"].append(f"User prompt wrapped in contents with tags: {tags}")
 
             if payload_analysis["sections"]["systemInstruction"]["chars"] > 1000:
-                comparison["findings"].append(
+                comparison["notes"].append(
                     f"systemInstruction size: {payload_analysis['sections']['systemInstruction']['chars']:,} chars ({official_counts['systemInstruction']:,} tok)."
                 )
 
             if sent_tools > 0:
-                comparison["findings"].append(
+                comparison["notes"].append(
                     f"{sent_tools} tool schemas attached ({payload_analysis['sections']['tools']['chars']:,} chars, {official_counts['tools']:,} tok)."
                 )
 
             thinking = total_usage.get("thinking_tokens", 0)
             if thinking:
-                comparison["findings"].append(f"Hidden thinking_tokens consumed: {thinking:,}")
+                comparison["notes"].append(f"Hidden thinking_tokens consumed: {thinking:,}")
 
             if len(step_usages) > 1:
-                comparison["findings"].append(
+                comparison["notes"].append(
                     f"Multi-turn execution ({len(step_usages)} steps): Turn 1 input={turn1_in:,}, Total accumulated input={total_in:,}."
                 )
 
@@ -619,6 +689,7 @@ def print_report(
     report: dict[str, Any],
     title: str = "AGY TOKEN & HIDDEN CONTENT AUDIT REPORT",
     suppress_findings: set[str] | None = None,
+    suppress_notes: set[str] | None = None,
     brief_payload: bool = False,
 ) -> None:
     print("=" * 72)
@@ -671,26 +742,40 @@ def print_report(
                 f"  - Step {su['step_index']} ({su['step_type']}): in={u.get('input_tokens', 0):,}, out={u.get('output_tokens', 0):,}, think={u.get('thinking_tokens', 0):,}, cache={u.get('cache_read_tokens', 0):,}"
             )
         tot_in = usage.get("input_tokens") or sum(su["usage"].get("input_tokens", 0) for su in step_usages)
+        tot_cache = usage.get("cache_read_tokens") or sum(su["usage"].get("cache_read_tokens", 0) for su in step_usages)
         tot_out = usage.get("output_tokens") or sum(su["usage"].get("output_tokens", 0) for su in step_usages)
         tot_think = usage.get("thinking_tokens") or sum(su["usage"].get("thinking_tokens", 0) for su in step_usages)
-        tot_all = usage.get("total_tokens") or (tot_in + tot_out + tot_think)
-        print(f"  - Total usage     : in={tot_in:,}, out={tot_out:,}, think={tot_think:,}, total={tot_all:,}")
+        tot_all = usage.get("total_tokens") or (tot_in + tot_cache + tot_out + tot_think)
+        cache_part = f", cache={tot_cache:,}" if tot_cache else ""
+        print(f"  - Total usage     : in={tot_in:,}{cache_part}, out={tot_out:,}, think={tot_think:,}, total={tot_all:,}")
         resp_text = rj.get("response", "")
         print(f"  - Visible response: {len(resp_text)} chars -> {resp_text.strip()[:120]!r}")
+        if rj.get("status") != "SUCCESS":
+            err_steps = [s for s in report.get("transcript", []) if s.get("status") == "ERROR" and s.get("error")]
+            if err_steps:
+                last_err = str(err_steps[-1]["error"]).splitlines()[0][:200]
+                print(f"  - Error detail    : {last_err} ({len(err_steps)} failed attempts)")
         print()
 
         comp = report.get("comparison", {})
         turn1_in = comp.get("turn1_input_tokens")
+        turn1_cache = comp.get("turn1_cache_read_tokens", 0)
+        turn1_raw_in = comp.get("turn1_non_cached_input_tokens", turn1_in)
         print("[3] TURN-1 COMPARISON & HIDDEN CONTENT CHECK")
         if turn1_in is not None:
+            cache_note = f"in={turn1_raw_in:,} + cache={turn1_cache:,}, " if turn1_cache else ""
             print(
-                f"  - Expected (official) vs Turn-1 input_tokens: {oc['total']:,} vs {turn1_in:,} (diff={comp.get('diff_vs_official'):+,})"
+                f"  - Expected (official) vs Turn-1 total input : {oc['total']:,} vs {turn1_in:,} ({cache_note}diff={comp.get('diff_vs_official'):+,})"
             )
             print(f"  - Effective chars/token ratio               : {comp.get('chars_per_actual_token'):.2f} chars/token")
         for flag in comp.get("findings", []):
             if suppress_findings and flag in suppress_findings:
                 continue
             print(f"  [!] {flag}")
+        for note in comp.get("notes", []):
+            if suppress_notes and note in suppress_notes:
+                continue
+            print(f"  [i] {note}")
     else:
         print("[2] REAL BACKEND RUN SKIPPED OR FAILED")
         if real and real.get("stderr"):
@@ -716,8 +801,10 @@ def print_diff_summary(base: dict[str, Any], probe: dict[str, Any]) -> None:
         unexplained = d_act - d_off
         print(f"  - Baseline Turn-1 actual: {b_in:,} tok | Probe Turn-1 actual: {p_in:,} tok | Δ_actual   = {d_act:+,} tok")
         print(f"  - Unexplained delta (Δ_actual - Δ_official): {unexplained:+,} tok")
-        if abs(unexplained) > 20:
-            print("  [!] Significant unexplained delta vs official countTokens! Probe likely triggered extra hidden context.")
+        if unexplained > 20:
+            print("  [!] Significant positive unexplained delta! Probe likely triggered extra hidden context.")
+        elif unexplained < -20:
+            print("  [!] Significant negative unexplained delta! Probe had fewer actual input tokens than Baseline (different backend prefix/routing?).")
         else:
             print("  [OK] Delta matches official countTokens cleanly.")
     print("=" * 72)
@@ -873,6 +960,7 @@ def main() -> int:
             probe_report,
             title="AGY PROBE REPORT",
             suppress_findings=set(report["comparison"].get("findings", [])),
+            suppress_notes=set(report["comparison"].get("notes", [])),
             brief_payload=True,
         )
         print_diff_summary(report, probe_report)
