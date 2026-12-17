@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         agy-metrics Hub 內嵌遙測監控
 // @namespace    https://github.com/Artin0123/harness-tools
-// @version      3.3.3
+// @version      3.3.4
 // @description  在 Antigravity Hub 對話框模型選擇器右側內嵌快取命中率指示器，點擊展開模型、帳號與請求前額度，自動對應同主機 4789 後端（支援區網與手機），並為自定義代理補上 /compact 與 /goal 所需的內建 hook。
 // @updateURL    https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js
@@ -374,17 +374,40 @@
       flex: 1;
       min-height: 0;
       width: 100%;
-      overflow: auto;
+      overflow-x: auto;
+      overflow-y: hidden;
       border: 1px solid #262b38;
       border-radius: 10px;
       background: #171a23;
+      display: flex;
+      flex-direction: column;
+    }
+    .table-inner {
+      min-width: 780px;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .table-head {
+      flex-shrink: 0;
+      background: #1c202c;
+      border-bottom: 1px solid #2a3040;
+    }
+    .table-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .table-foot {
+      flex-shrink: 0;
+      background: #1a1e2a;
+      border-top: 1px solid #2f3649;
     }
 
     table {
       width: 100%;
-      min-width: 780px;
-      border-collapse: separate;
-      border-spacing: 0;
+      border-collapse: collapse;
       table-layout: fixed;
       font-size: 14px;
     }
@@ -404,28 +427,18 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    thead th {
-      position: sticky;
-      top: 0;
-      z-index: 2;
-      background: #1c202c;
-      border-bottom: 1px solid #2a3040;
+    th {
       color: #c2cadb;
       font-weight: 600;
       font-size: 14px;
     }
-    tbody td {
+    .table-body td {
       color: #e6e9f0;
       border-bottom: 1px solid #222736;
     }
-    tbody tr:last-child td { border-bottom: none; }
-    tbody tr:hover td { background: rgba(255, 255, 255, 0.03); }
-    tfoot td {
-      position: sticky;
-      bottom: 0;
-      z-index: 2;
-      background: #1a1e2a;
-      border-top: 1px solid #2f3649;
+    .table-body tr:last-child td { border-bottom: none; }
+    .table-body tr:hover td { background: rgba(255, 255, 255, 0.03); }
+    .table-foot td {
       color: #ffffff;
       font-weight: 700;
     }
@@ -567,6 +580,17 @@
       if (isOpen) positionPanel();
     });
 
+    const syncTableScrollbarGutter = () => {
+      const bodyEl = shadow.getElementById("agy-table-body");
+      const headEl = shadow.getElementById("agy-table-head");
+      const footEl = shadow.getElementById("agy-table-foot");
+      if (!bodyEl || !headEl || !footEl) return;
+      const sbWidth = Math.max(0, bodyEl.offsetWidth - bodyEl.clientWidth);
+      const pad = sbWidth ? `${sbWidth}px` : "";
+      headEl.style.paddingRight = pad;
+      footEl.style.paddingRight = pad;
+    };
+
     const positionPanel = () => {
       if (!isOpen) return;
       const compEl = findComposerEl();
@@ -596,6 +620,7 @@
         panelEl.style.top = "auto";
         panelEl.style.maxHeight = `${Math.min(availH, 680)}px`;
       }
+      syncTableScrollbarGutter();
     };
 
     const setOpen = (nextOpen) => {
@@ -813,8 +838,9 @@
       if (renderKey === lastRenderKey) return;
       lastRenderKey = renderKey;
 
+      const prevBodyEl = shadow.getElementById("agy-table-body");
+      const prevBodyTop = prevBodyEl ? prevBodyEl.scrollTop : 0;
       const prevBoxEl = shadow.getElementById("agy-table-box");
-      const prevBoxTop = prevBoxEl ? prevBoxEl.scrollTop : 0;
       const prevBoxLeft = prevBoxEl ? prevBoxEl.scrollLeft : 0;
 
       const children = [];
@@ -855,76 +881,105 @@
         (t ? t.requests : 0) +
         turns.filter((tr) => tr.pending).reduce((s, tr) => s + (tr.requestCount || 0), 0);
 
-      const tableEl = h(
-        "table",
-        null,
-        makeColgroup(),
+      const tableHead = h(
+        "div",
+        { className: "table-head", id: "agy-table-head" },
         h(
-          "thead",
+          "table",
           null,
+          makeColgroup(),
           h(
-            "tr",
+            "thead",
             null,
-            h("th", null, "輪次"),
-            h("th", null, "執行時間"),
-            h("th", null, "請求數"),
-            h("th", null, "耗時"),
-            h("th", null, "TPS"),
-            h("th", null, "輸入 (已快取)"),
-            h("th", null, "輸出"),
-            h("th", null, "請求前額度 (5h / 7d)"),
-          ),
-        ),
-        h(
-          "tbody",
-          null,
-          sortedTurns.length
-            ? sortedTurns.map((tr) =>
-                h(
-                  "tr",
-                  null,
-                  h("td", null, tr.turnNo != null ? String(tr.turnNo) : "—"),
-                  h("td", null, tr.time || "—"),
-                  h("td", null, tr.requestCount != null ? String(tr.requestCount) : "…"),
-                  h("td", null, tr.durSum != null ? fmtSec(tr.durSum) : "—"),
-                  h("td", null, tr.tps ? tr.tps.toFixed(1) : "—"),
-                  h(
-                    "td",
-                    null,
-                    tr.totalIn != null ? `${fmtTok(tr.totalIn)} (${fmtTok(tr.cachedIn)})` : "—",
-                  ),
-                  h("td", null, tr.totalOut != null ? fmtTok(tr.totalOut) : "—"),
-                  h("td", null, fmtQuotaCell(tr)),
-                ),
-              )
-            : [h("tr", null, h("td", { colspan: "8" }, "尚無請求紀錄"))],
-        ),
-        h(
-          "tfoot",
-          null,
-          h(
-            "tr",
-            null,
-            h("td", null, "總計"),
-            h("td", null, ""),
-            h("td", null, String(totalRequestsCount)),
-            h("td", null, t ? fmtSec(t.durSum) : "—"),
-            h("td", null, t && t.tps ? t.tps.toFixed(1) : "—"),
-            h("td", null, t ? `${fmtTok(t.totalIn)} (${fmtTok(t.cachedIn)})` : "—"),
-            h("td", null, t ? fmtTok(t.totalOut) : "—"),
-            h("td", null, ""),
+            h(
+              "tr",
+              null,
+              h("th", null, "輪次"),
+              h("th", null, "執行時間"),
+              h("th", null, "請求數"),
+              h("th", null, "耗時"),
+              h("th", null, "TPS"),
+              h("th", null, "輸入 (已快取)"),
+              h("th", null, "輸出"),
+              h("th", null, "請求前額度 (5h / 7d)"),
+            ),
           ),
         ),
       );
 
-      children.push(h("div", { className: "table-box", id: "agy-table-box" }, tableEl));
+      const tableBody = h(
+        "div",
+        { className: "table-body", id: "agy-table-body" },
+        h(
+          "table",
+          null,
+          makeColgroup(),
+          h(
+            "tbody",
+            null,
+            sortedTurns.length
+              ? sortedTurns.map((tr) =>
+                  h(
+                    "tr",
+                    null,
+                    h("td", null, tr.turnNo != null ? String(tr.turnNo) : "—"),
+                    h("td", null, tr.time || "—"),
+                    h("td", null, tr.requestCount != null ? String(tr.requestCount) : "…"),
+                    h("td", null, tr.durSum != null ? fmtSec(tr.durSum) : "—"),
+                    h("td", null, tr.tps ? tr.tps.toFixed(1) : "—"),
+                    h(
+                      "td",
+                      null,
+                      tr.totalIn != null ? `${fmtTok(tr.totalIn)} (${fmtTok(tr.cachedIn)})` : "—",
+                    ),
+                    h("td", null, tr.totalOut != null ? fmtTok(tr.totalOut) : "—"),
+                    h("td", null, fmtQuotaCell(tr)),
+                  ),
+                )
+              : [h("tr", null, h("td", { colspan: "8" }, "尚無請求紀錄"))],
+          ),
+        ),
+      );
+
+      const tableFoot = h(
+        "div",
+        { className: "table-foot", id: "agy-table-foot" },
+        h(
+          "table",
+          null,
+          makeColgroup(),
+          h(
+            "tbody",
+            null,
+            h(
+              "tr",
+              null,
+              h("td", null, "總計"),
+              h("td", null, ""),
+              h("td", null, String(totalRequestsCount)),
+              h("td", null, t ? fmtSec(t.durSum) : "—"),
+              h("td", null, t && t.tps ? t.tps.toFixed(1) : "—"),
+              h("td", null, t ? `${fmtTok(t.totalIn)} (${fmtTok(t.cachedIn)})` : "—"),
+              h("td", null, t ? fmtTok(t.totalOut) : "—"),
+              h("td", null, ""),
+            ),
+          ),
+        ),
+      );
+
+      children.push(
+        h(
+          "div",
+          { className: "table-box", id: "agy-table-box" },
+          h("div", { className: "table-inner" }, tableHead, tableBody, tableFoot),
+        ),
+      );
 
       panelEl.replaceChildren(...children);
+      const newBodyEl = shadow.getElementById("agy-table-body");
+      if (newBodyEl) newBodyEl.scrollTop = prevBodyTop;
       const newBoxEl = shadow.getElementById("agy-table-box");
-      if (newBoxEl) {
-        newBoxEl.scrollTop = prevBoxTop;
-        newBoxEl.scrollLeft = prevBoxLeft;
-      }
+      if (newBoxEl) newBoxEl.scrollLeft = prevBoxLeft;
       positionPanel();
     };
 
