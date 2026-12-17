@@ -364,50 +364,28 @@
       flex: 1;
       min-height: 0;
       width: 100%;
-      overflow-x: auto;
-      overflow-y: hidden;
+      overflow: auto;
       border: 1px solid #262b38;
       border-radius: 10px;
       background: #171a23;
-      display: flex;
-      flex-direction: column;
-    }
-    .table-inner {
-      min-width: 740px;
-      flex: 1;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-    }
-    .table-head {
-      flex-shrink: 0;
-      background: #1c202c;
-      border-bottom: 1px solid #2a3040;
-    }
-    .table-body {
-      flex: 1;
-      min-height: 0;
-      overflow-y: auto;
-    }
-    .table-foot {
-      flex-shrink: 0;
-      background: #1a1e2a;
-      border-top: 1px solid #2f3649;
     }
 
     table {
       width: 100%;
-      border-collapse: collapse;
+      min-width: 780px;
+      border-collapse: separate;
+      border-spacing: 0;
       table-layout: fixed;
       font-size: 14px;
     }
-    col:nth-child(1) { width: 15%; }
-    col:nth-child(2) { width: 9%; }
-    col:nth-child(3) { width: 12%; }
+    col:nth-child(1) { width: 7%; }
+    col:nth-child(2) { width: 14%; }
+    col:nth-child(3) { width: 8%; }
     col:nth-child(4) { width: 11%; }
-    col:nth-child(5) { width: 22%; }
-    col:nth-child(6) { width: 13%; }
-    col:nth-child(7) { width: 18%; }
+    col:nth-child(5) { width: 10%; }
+    col:nth-child(6) { width: 21%; }
+    col:nth-child(7) { width: 12%; }
+    col:nth-child(8) { width: 17%; }
 
     th, td {
       padding: 8px 6px;
@@ -416,18 +394,28 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    th {
+    thead th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: #1c202c;
+      border-bottom: 1px solid #2a3040;
       color: #c2cadb;
       font-weight: 600;
       font-size: 14px;
     }
-    .table-body td {
+    tbody td {
       color: #e6e9f0;
       border-bottom: 1px solid #222736;
     }
-    .table-body tr:last-child td { border-bottom: none; }
-    .table-body tr:hover td { background: rgba(255, 255, 255, 0.03); }
-    .table-foot td {
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(255, 255, 255, 0.03); }
+    tfoot td {
+      position: sticky;
+      bottom: 0;
+      z-index: 2;
+      background: #1a1e2a;
+      border-top: 1px solid #2f3649;
       color: #ffffff;
       font-weight: 700;
     }
@@ -712,7 +700,7 @@
     };
 
     const makeColgroup = () =>
-      h('colgroup', null, h('col'), h('col'), h('col'), h('col'), h('col'), h('col'), h('col'));
+      h('colgroup', null, h('col'), h('col'), h('col'), h('col'), h('col'), h('col'), h('col'), h('col'));
 
     const getJson = async (url, timeoutMs = 4000) => {
       const ctrl = new AbortController();
@@ -772,14 +760,13 @@
       const convId = lastData.conversation?.id || '';
       const accountEmail = lastData.accountEmail || '';
       const displayErr = q.error || '';
-      const turnQuotaKey = turns.map((tr) => `${tr.pending ? 1 : 0}:${tr.requestCount ?? ''}:${tr.time || ''}:${tr.quota5h ?? ''}:${tr.quota7d ?? ''}`).join(',');
+      const turnQuotaKey = turns.map((tr) => `${tr.turnNo ?? ''}:${tr.pending ? 1 : 0}:${tr.requestCount ?? ''}:${tr.time || ''}:${tr.quota5h ?? ''}:${tr.quota7d ?? ''}`).join(',');
       const renderKey = `${convId}|${t?.requests || 0}|${t?.totalIn || 0}|${t?.cachedIn || 0}|${l?.model || ''}|${accountEmail}|${turnQuotaKey}|${displayErr}`;
       if (renderKey === lastRenderKey) return;
       lastRenderKey = renderKey;
 
-      const prevBodyEl = shadow.getElementById('agy-table-body');
-      const prevBodyTop = prevBodyEl ? prevBodyEl.scrollTop : 0;
       const prevBoxEl = shadow.getElementById('agy-table-box');
+      const prevBoxTop = prevBoxEl ? prevBoxEl.scrollTop : 0;
       const prevBoxLeft = prevBoxEl ? prevBoxEl.scrollLeft : 0;
 
       const children = [];
@@ -810,75 +797,65 @@
         return `${fmtPct(tr.quota5h)} / ${fmtPct(tr.quota7d)}`;
       };
 
-      const tableHead = h('div', { className: 'table-head' },
-        h('table', null,
-          makeColgroup(),
-          h('thead', null,
-            h('tr', null,
-              h('th', null, '執行時間'),
-              h('th', null, '請求數'),
-              h('th', null, '耗時'),
-              h('th', null, 'TPS'),
-              h('th', null, '輸入 (已快取)'),
-              h('th', null, '輸出'),
-              h('th', null, '請求前額度 (5h / 7d)')
-            )
-          )
-        )
-      );
-
-      const tableBody = h('div', { className: 'table-body', id: 'agy-table-body' },
-        h('table', null,
-          makeColgroup(),
-          h('tbody', null,
-            turns.length
-              ? turns.map((tr) =>
-                h('tr', null,
-                  h('td', null, tr.time || '—'),
-                  h('td', null, tr.requestCount != null ? String(tr.requestCount) : '…'),
-                  h('td', null, tr.durSum != null ? fmtSec(tr.durSum) : '—'),
-                  h('td', null, tr.tps ? tr.tps.toFixed(1) : '—'),
-                  h('td', null, tr.totalIn != null ? `${fmtTok(tr.totalIn)} (${fmtTok(tr.cachedIn)})` : '—'),
-                  h('td', null, tr.totalOut != null ? fmtTok(tr.totalOut) : '—'),
-                  h('td', null, fmtQuotaCell(tr))
-                )
-              )
-              : [h('tr', null, h('td', { colspan: '7' }, '尚無請求紀錄'))]
-          )
-        )
-      );
+      const sortedTurns = turns.slice().sort((a, b) => (Number(b.turnNo) || 0) - (Number(a.turnNo) || 0));
 
       const totalRequestsCount = (t ? t.requests : 0)
         + turns.filter((tr) => tr.pending).reduce((s, tr) => s + (tr.requestCount || 0), 0);
 
-      const tableFoot = h('div', { className: 'table-foot' },
-        h('table', null,
-          makeColgroup(),
-          h('tbody', null,
-            h('tr', null,
-              h('td', null, ''),
-              h('td', null, String(totalRequestsCount)),
-              h('td', null, t ? fmtSec(t.durSum) : '—'),
-              h('td', null, t && t.tps ? t.tps.toFixed(1) : '—'),
-              h('td', null, t ? `${fmtTok(t.totalIn)} (${fmtTok(t.cachedIn)})` : '—'),
-              h('td', null, t ? fmtTok(t.totalOut) : '—'),
-              h('td', null, '')
+      const tableEl = h('table', null,
+        makeColgroup(),
+        h('thead', null,
+          h('tr', null,
+            h('th', null, '輪次'),
+            h('th', null, '執行時間'),
+            h('th', null, '請求數'),
+            h('th', null, '耗時'),
+            h('th', null, 'TPS'),
+            h('th', null, '輸入 (已快取)'),
+            h('th', null, '輸出'),
+            h('th', null, '請求前額度 (5h / 7d)')
+          )
+        ),
+        h('tbody', null,
+          sortedTurns.length
+            ? sortedTurns.map((tr) =>
+              h('tr', null,
+                h('td', null, tr.turnNo != null ? String(tr.turnNo) : '—'),
+                h('td', null, tr.time || '—'),
+                h('td', null, tr.requestCount != null ? String(tr.requestCount) : '…'),
+                h('td', null, tr.durSum != null ? fmtSec(tr.durSum) : '—'),
+                h('td', null, tr.tps ? tr.tps.toFixed(1) : '—'),
+                h('td', null, tr.totalIn != null ? `${fmtTok(tr.totalIn)} (${fmtTok(tr.cachedIn)})` : '—'),
+                h('td', null, tr.totalOut != null ? fmtTok(tr.totalOut) : '—'),
+                h('td', null, fmtQuotaCell(tr))
+              )
             )
+            : [h('tr', null, h('td', { colspan: '8' }, '尚無請求紀錄'))]
+        ),
+        h('tfoot', null,
+          h('tr', null,
+            h('td', null, '總計'),
+            h('td', null, ''),
+            h('td', null, String(totalRequestsCount)),
+            h('td', null, t ? fmtSec(t.durSum) : '—'),
+            h('td', null, t && t.tps ? t.tps.toFixed(1) : '—'),
+            h('td', null, t ? `${fmtTok(t.totalIn)} (${fmtTok(t.cachedIn)})` : '—'),
+            h('td', null, t ? fmtTok(t.totalOut) : '—'),
+            h('td', null, '')
           )
         )
       );
 
       children.push(
-        h('div', { className: 'table-box', id: 'agy-table-box' },
-          h('div', { className: 'table-inner' }, tableHead, tableBody, tableFoot)
-        )
+        h('div', { className: 'table-box', id: 'agy-table-box' }, tableEl)
       );
 
       panelEl.replaceChildren(...children);
-      const newBodyEl = shadow.getElementById('agy-table-body');
-      if (newBodyEl) newBodyEl.scrollTop = prevBodyTop;
       const newBoxEl = shadow.getElementById('agy-table-box');
-      if (newBoxEl) newBoxEl.scrollLeft = prevBoxLeft;
+      if (newBoxEl) {
+        newBoxEl.scrollTop = prevBoxTop;
+        newBoxEl.scrollLeft = prevBoxLeft;
+      }
       positionPanel();
     };
 
