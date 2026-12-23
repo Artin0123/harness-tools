@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         agy-metrics Hub 內嵌遙測監控
 // @namespace    https://github.com/Artin0123/harness-tools
-// @version      3.3.4
+// @version      3.3.5
 // @description  在 Antigravity Hub 對話框模型選擇器右側內嵌快取命中率指示器，點擊展開模型、帳號與請求前額度，自動對應同主機 4789 後端（支援區網與手機），並為自定義代理補上 /compact 與 /goal 所需的內建 hook。
 // @updateURL    https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js
@@ -16,7 +16,7 @@
   const HUB_PORT = "4400";
   if (location.port !== HUB_PORT) return;
 
-  // --- Custom Agent Hook Injector (must install at document-start before SPA opens /connect-websocket) ---
+  // --- Custom Agent Hook Injector (patches WebSocket.prototype so it still works even if injected after /connect-websocket opens) ---
   // message_delivery: 中途插隊訊息投遞（須位於 preInvocationHooks 首位）
   // context_summary: /compact 與自動壓縮（須位於 preInvocationHooks 末位）
   // goal_stop: /goal 目標完成檢查（未輸入 /goal 時無作用，不注入任何額外系統提示詞）
@@ -100,28 +100,85 @@
 
   if (!window.__agyAgentHooksPatched && typeof window.WebSocket === "function") {
     window.__agyAgentHooksPatched = true;
-    const OrigWebSocket = window.WebSocket;
-    const onmessageDesc = Object.getOwnPropertyDescriptor(OrigWebSocket.prototype, "onmessage");
+    const wsProto = window.WebSocket.prototype;
+    const origSend = wsProto.send;
+    const onmessageDesc = Object.getOwnPropertyDescriptor(wsProto, "onmessage");
+    const targetStreamsByWs = new WeakMap();
+    const wrappedHandlers = new WeakSet();
 
-    const PatchedWebSocket = function (url, protocols) {
-      const ws =
-        protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
+    const isConnectWs = (ws) => typeof ws?.url === "string" && CONNECT_WS_RE.test(ws.url);
 
-      const urlStr = typeof url === "string" ? url : String(url || "");
-      if (!CONNECT_WS_RE.test(urlStr)) return ws;
+    const getTargetStreams = (ws) => {
+      let ids = targetStreamsByWs.get(ws);
+      if (!ids) {
+        ids = new Set();
+        targetStreamsByWs.set(ws, ids);
+        ws.addEventListener("close", () => ids.clear(), { once: true });
+      }
+      return ids;
+    };
 
-      const targetStreamIds = new Set();
-      ws.addEventListener("close", () => targetStreamIds.clear(), { once: true });
+    const wrapMessageHandler = (ws, fn) => {
+      if (typeof fn !== "function" || wrappedHandlers.has(fn)) return fn;
+      const targetStreamIds = getTargetStreams(ws);
+      const wrapped = function (ev) {
+        try {
+          if (targetStreamIds.size > 0 && typeof ev?.data === "string") {
+            const frame = JSON.parse(ev.data);
+            if (frame?.streamId && targetStreamIds.has(frame.streamId)) {
+              if (frame.type === "end" || frame.type === "error") {
+                targetStreamIds.delete(frame.streamId);
+              } else if (frame.type === "data" && patchAgentScriptsResponse(frame.payload)) {
+                const patchedEv = new MessageEvent("message", {
+                  data: JSON.stringify(frame),
+                  origin: ev.origin,
+                  lastEventId: ev.lastEventId,
+                  source: ev.source,
+                  ports: ev.ports ? Array.from(ev.ports) : [],
+                });
+                return fn.call(this, patchedEv);
+              }
+            }
+          }
+        } catch {
+          // fall through to original event
+        }
+        return fn.call(this, ev);
+      };
+      wrappedHandlers.add(wrapped);
+      return wrapped;
+    };
 
-      const origSend = ws.send.bind(ws);
-      ws.send = (data) => {
+    if (onmessageDesc?.get && onmessageDesc?.set) {
+      Object.defineProperty(wsProto, "onmessage", {
+        configurable: true,
+        enumerable: true,
+        get: onmessageDesc.get,
+        set(fn) {
+          onmessageDesc.set.call(
+            this,
+            isConnectWs(this) ? wrapMessageHandler(this, fn) : fn,
+          );
+        },
+      });
+    }
+
+    wsProto.send = function (data) {
+      if (isConnectWs(this)) {
+        // Retroactively wrap an onmessage handler attached before this userscript ran
+        if (onmessageDesc?.get && onmessageDesc?.set) {
+          const current = onmessageDesc.get.call(this);
+          if (typeof current === "function" && !wrappedHandlers.has(current)) {
+            onmessageDesc.set.call(this, wrapMessageHandler(this, current));
+          }
+        }
         try {
           if (typeof data === "string" && TARGET_SEND_PROC_RE.test(data)) {
             const frame = JSON.parse(data);
             const proc = frame?.procedure || "";
             if (frame?.type === "start") {
               if (GET_AGENT_SCRIPTS_PROC_RE.test(proc) && frame.streamId) {
-                targetStreamIds.add(frame.streamId);
+                getTargetStreams(this).add(frame.streamId);
               } else if (
                 START_CASCADE_PROC_RE.test(proc) &&
                 frame.payload?.agentScriptItem?.config?.agentConfig?.mixinConfig
@@ -133,14 +190,14 @@
                   delete frame.payload.agentPath;
                 }
                 if (patched || hadAgentPath) {
-                  return origSend(JSON.stringify(frame));
+                  return origSend.call(this, JSON.stringify(frame));
                 }
               } else if (
                 GET_SLASH_COMMANDS_PROC_RE.test(proc) &&
                 frame.payload?.selectedAgentScript
               ) {
                 if (patchAgentItem(frame.payload.selectedAgentScript)) {
-                  return origSend(JSON.stringify(frame));
+                  return origSend.call(this, JSON.stringify(frame));
                 }
               }
             }
@@ -148,56 +205,9 @@
         } catch {
           // ignore non-JSON frames
         }
-        return origSend(data);
-      };
-
-      const wrapMessageHandler = (fn) => {
-        if (typeof fn !== "function") return fn;
-        return function (ev) {
-          try {
-            if (targetStreamIds.size > 0 && typeof ev?.data === "string") {
-              const frame = JSON.parse(ev.data);
-              if (frame?.streamId && targetStreamIds.has(frame.streamId)) {
-                if (frame.type === "end" || frame.type === "error") {
-                  targetStreamIds.delete(frame.streamId);
-                } else if (frame.type === "data" && patchAgentScriptsResponse(frame.payload)) {
-                  const patchedEv = new MessageEvent("message", {
-                    data: JSON.stringify(frame),
-                    origin: ev.origin,
-                    lastEventId: ev.lastEventId,
-                    source: ev.source,
-                    ports: ev.ports ? Array.from(ev.ports) : [],
-                  });
-                  return fn.call(this, patchedEv);
-                }
-              }
-            }
-          } catch {
-            // fall through to original event
-          }
-          return fn.call(this, ev);
-        };
-      };
-
-      if (onmessageDesc && onmessageDesc.set) {
-        let rawHandler = null;
-        Object.defineProperty(ws, "onmessage", {
-          configurable: true,
-          enumerable: true,
-          get: () => rawHandler,
-          set: (fn) => {
-            rawHandler = fn;
-            onmessageDesc.set.call(ws, wrapMessageHandler(fn));
-          },
-        });
       }
-
-      return ws;
+      return origSend.call(this, data);
     };
-
-    PatchedWebSocket.prototype = OrigWebSocket.prototype;
-    Object.setPrototypeOf(PatchedWebSocket, OrigWebSocket);
-    window.WebSocket = PatchedWebSocket;
   }
 
   const bootUi = () => {
