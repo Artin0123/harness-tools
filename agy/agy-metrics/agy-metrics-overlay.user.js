@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         agy-metrics Hub 內嵌遙測監控
 // @namespace    https://github.com/Artin0123/harness-tools
-// @version      3.3.5
-// @description  在 Antigravity Hub 對話框模型選擇器右側內嵌快取命中率指示器，點擊展開模型、帳號與請求前額度，自動對應同主機 4789 後端（支援區網與手機），並為自定義代理補上 /compact 與 /goal 所需的內建 hook。
+// @version      3.3.6
+// @description  在 Antigravity Hub 對話框模型選擇器右側內嵌快取命中率指示器，點擊展開模型、帳號與請求前額度，自動對應同主機 4789 後端（支援區網與手機），並為自定義代理補上 /compact 與 /goal 所需的內建 hook，且顯示設定頁的 Developer / Feature Flag Overrides 介面。
 // @updateURL    https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/agy-metrics/agy-metrics-overlay.user.js
 // @match        http://*/*
@@ -15,6 +15,52 @@
 
   const HUB_PORT = "4400";
   if (location.port !== HUB_PORT) return;
+
+  // --- Show Developer / Feature Flag Overrides UI ---
+  // 1) devMode = true 讓 canApplyDeveloperOverrides 生效，允許讀取 localStorage 中的 customFlagOverrides
+  // 2) enable-developer-mode = true 讓設定頁顯示 Developer 分頁與 Feature Flag Overrides 介面
+  //    （例如可在介面中自行開關 markdown-external-image-autoload）
+  const CUSTOM_FLAG_OVERRIDES_KEY = "jetski.developer.customFlagOverrides";
+  const DEVELOPER_MODE_FLAG = "enable-developer-mode";
+
+  if (!window.__agyDeveloperModePatched) {
+    window.__agyDeveloperModePatched = true;
+    try {
+      const raw = window.localStorage.getItem(CUSTOM_FLAG_OVERRIDES_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      const overrides =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      if (overrides[DEVELOPER_MODE_FLAG] !== true) {
+        overrides[DEVELOPER_MODE_FLAG] = true;
+        window.localStorage.setItem(CUSTOM_FLAG_OVERRIDES_KEY, JSON.stringify(overrides));
+      }
+    } catch {
+      // Ignore storage access/parse errors
+    }
+
+    const patchAppConfig = (cfg) => {
+      if (cfg && typeof cfg === "object") {
+        cfg.devMode = true;
+      }
+      return cfg;
+    };
+
+    try {
+      let appConfig = patchAppConfig(window.__APP_CONFIG__);
+      Object.defineProperty(window, "__APP_CONFIG__", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return appConfig;
+        },
+        set(val) {
+          appConfig = patchAppConfig(val);
+        },
+      });
+    } catch {
+      patchAppConfig(window.__APP_CONFIG__);
+    }
+  }
 
   // --- Custom Agent Hook Injector (patches WebSocket.prototype so it still works even if injected after /connect-websocket opens) ---
   // message_delivery: 中途插隊訊息投遞（須位於 preInvocationHooks 首位）
