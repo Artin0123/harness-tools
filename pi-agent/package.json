@@ -1,7 +1,7 @@
 {
 	"name": "harness-tools-pi-agent",
 	"version": "1.0.0",
-	"description": "pi extensions: restore native PowerShell spawning for the powershell tool.",
+	"description": "pi extensions: restore native PowerShell spawning and omit model and working directory prompt sections.",
 	"keywords": [
 		"pi-package",
 		"pi-extension"
@@ -10,7 +10,8 @@
 	"repository": "git+https://github.com/Artin0123/harness-tools.git",
 	"pi": {
 		"extensions": [
-			"./native-powershell"
+			"./native-powershell",
+			"./trim-context"
 		]
 	}
 }

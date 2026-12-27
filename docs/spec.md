@@ -249,6 +249,15 @@ OpenCode 提供給插件的 shell 掛鉤是 `shell.create.before`：這個掛鉤
 
 ---
 
+## 5. trim-context（pi 擴充）
+
+- **原始碼**：[`pi-agent/trim-context/index.ts`](../pi-agent/trim-context/index.ts)
+- **測試**：[`pi-agent/tests/trim-context/index.mjs`](../pi-agent/tests/trim-context/index.mjs)
+
+pi 固定產生 `<cwd>`。擴充在 `context_with_system` 從送出的系統訊息及後續更新中移除 `model` 和 `cwd` 兩個欄位，不改動實際工作目錄或對話紀錄。
+
+---
+
 # 測試
 
 測試與插件資料夾分開放置，插件資料夾只包含交付物，因此手動安裝（`cp -r` 複製插件資料夾）不會把測試一起帶進安裝目錄。
@@ -284,7 +293,7 @@ OpenCode 提供給插件的 shell 掛鉤是 `shell.create.before`：這個掛鉤
 執行現行測試：
 
 ```bash
-npm run test:pi   # pi 擴充：native-powershell（50 項）
+npm run test:pi   # pi 擴充：native-powershell、trim-context
 npm run test:oc   # OpenCode 插件：packaging（22 項）＋ chat-trim-context（30 項）＋ pwsh-profile-loader（20 項）＋ upstream-drift（5 項）
 ```
 

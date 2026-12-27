@@ -13,6 +13,10 @@ Coding Agent 的環境修復設置合集。Windows 上以原生 PowerShell 為�
 - **限制**：pi 本體被強制終止時（不是逾時、也不是取消），擴充啟動的行程樹不會被 pi 清理。pi 內建工具原本會登記子行程 pid 供本體清理，登記簿不對擴充開放。另外，擴充將內建版的三個常數與一段命令前綴複製了一份，pi 升級後這些複本不會自動更新；升級 pi 之後跑 `npm run test:pi`，測試會拿已安裝的 pi 逐項比對並回報差異。
 - **需求**：Windows 上的 PowerShell 7 或 Windows PowerShell 5.1、pi ≥ 0.84.3，而且 `powershell` 工具必須在啟用清單裡。
 
+### trim-context（pi 擴充）
+
+- **解決的問題**：移除送給模型的系統提示中的 `<model>` 與 `<cwd>` 區塊，保留其他內容。
+
 ### chat-trim-context（OpenCode 插件）
 
 - **解決的問題**：OpenCode 在 `chat` 模式下，每次送給模型的請求都附帶一段環境描述，佔用空間卻對任務沒有幫助。裝了之後那段被移除，系統提示的其餘內容逐字不變。
@@ -37,9 +41,9 @@ Coding Agent 的環境修復設置合集。Windows 上以原生 PowerShell 為�
 
 每個 Harness 都提供「套件安裝」與「手動複製」兩種方式。
 
-### 1. pi：native-powershell
+### 1. pi：native-powershell、trim-context
 
-本擴充用到 `createPowerShellTool`、`getPowerShellConfig` 與 `PowerShellOperations`，這三個介面最早在 pi 0.84.3 一起出現；npm 上最舊的可用版本 0.74.0 完全沒有 powershell 相關匯出。
+`native-powershell` 用到 `createPowerShellTool`、`getPowerShellConfig` 與 `PowerShellOperations`，這三個介面最早在 pi 0.84.3 一起出現；npm 上最舊的可用版本 0.74.0 完全沒有 powershell 相關匯出。
 
 ```bash
 # 套件安裝（推薦）：機器上有獨立的 pi 指令時
@@ -47,6 +51,7 @@ pi install git:github.com/Artin0123/harness-tools
 
 # 手動安裝：複製到全域擴充目錄
 cp -r pi-agent/native-powershell ~/.pi/agent/extensions/
+cp -r pi-agent/trim-context ~/.pi/agent/extensions/
 ```
 
 機器上只透過 pi-web 使用 pi 時（pi 以 pi-web 相依套件的形式存在，沒有全域 `pi` 指令），用 npm 為 pi-web 生成的 bin 啓動器執行同一條指令。路徑由 `npm root -g` 解析，跟著實際的全域安裝位置走：
@@ -60,7 +65,7 @@ $pi = Join-Path (npm root -g) "@agegr\pi-web\node_modules\.bin\pi.ps1"   # 非 W
 
 這條路與 pi-web UI 的安裝按鈕完全等價：兩邊呼叫的都是 pi 的 `DefaultPackageManager.installAndPersist`，寫入同一個 `~/.pi/agent/settings.json` 的 `packages` 與同一個套件快取目錄，互相看得到對方裝的套件。重跑同一條 `install` 等同更新（重新拉取 GitHub 上的預設分支）。
 
-安裝後確認三件事：
+安裝 `native-powershell` 後確認三件事：
 
 - `powershell` 工具在啟用清單裡（`defaultTools` 或 `--tools` 參數）。擴充是取代同名工具，工具沒有啟用就不會被呼叫，效果等同沒有安裝。
 - `pi list` 看得到這個擴充（只有 pi-web 時用上面 `$pi` 啓動器的 `$pi list`）。
