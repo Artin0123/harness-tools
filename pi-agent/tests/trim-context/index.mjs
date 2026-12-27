@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
 import trimContext from '../../trim-context/index.ts';
 
-let hook;
-trimContext({
-  on(name, handler) {
-    assert.equal(name, 'context_with_system');
-    hook = handler;
-  },
-});
+const hooks = {};
+trimContext({ on(name, handler) { hooks[name] = handler; } });
 
 const messages = [
   { role: 'system', content: '', sections: { preamble: '<cwd>自訂文字</cwd>', model: 'A', cwd: '/a', skills: 'keep' }, toolsAdded: [{ name: 'read' }] },
@@ -18,6 +13,9 @@ const messages = [
 const expected = structuredClone(messages);
 expected[0].sections = { preamble: '<cwd>自訂文字</cwd>', skills: 'keep' };
 expected[2].sections = { project_context: 'keep' };
+await hooks.session_start({}, { hasUI: false });
+await hooks.session_shutdown();
+const hook = hooks.context_with_system;
 const result = await hook({ messages });
 assert.deepEqual(result.messages, expected);
 assert.deepEqual((await hook(result)).messages, expected);

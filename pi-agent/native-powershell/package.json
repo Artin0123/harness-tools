@@ -1,0 +1,9 @@
+{
+	"name": "harness-tools-pi-native-powershell",
+	"version": "1.0.0",
+	"type": "module",
+	"keywords": ["pi-package", "pi-extension"],
+	"pi": {
+		"extensions": ["./index.ts"]
+	}
+}

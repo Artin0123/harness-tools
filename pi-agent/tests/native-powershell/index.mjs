@@ -186,7 +186,18 @@ try {
     // the two flags are the only difference from the built-in tool.
     const PREFIX = 'try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n';
     const introspect = '(Get-Process -Id $PID).CommandLine';
-    const introspection = await run(introspect);
+    const directSpawn = new Promise((resolve, reject) => {
+      const c = spawn(found, ['-NonInteractive', '-Command', PREFIX + introspect], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+      let out = '';
+      c.stdout.on('data', b => out += b.toString('utf8'));
+      c.on('error', reject);
+      c.on('close', () => resolve(out));
+    });
+    const [introspection, direct, exit, codePage, unicode, env] = await Promise.all([
+      run(introspect), directSpawn, run('exit 2'),
+      run('[Console]::OutputEncoding.CodePage'), run('Write-Output 漢字'),
+      run('$env:NPS_TEST_MARK', { env: { ...process.env, NPS_TEST_MARK: 'yes' } }),
+    ]);
     const spawnArgs = introspection.out;
     check(
       'spawn args: -NonInteractive and the UTF-8 prefix kept, -NoProfile/-ExecutionPolicy dropped',
@@ -195,50 +206,27 @@ try {
         && !['-NoProfile', '-ExecutionPolicy', 'Bypass'].some(flag => spawnArgs.includes(flag)),
       spawnArgs.slice(0, 300),
     );
-    const direct = await new Promise(resolve => {
-      const c = spawn(found, ['-NonInteractive', '-Command', PREFIX + introspect], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-      let out = '';
-      c.stdout.on('data', b => out += b.toString('utf8'));
-      c.on('close', () => resolve(out));
-    });
     check('native spawn matches a direct pwsh call with the same arguments', introspection.out.replace(found, '<pwsh>').includes(direct.replace(found, '<pwsh>').trim()));
-    check('exit code preserves PowerShell exit 2', (await run('exit 2')).exitCode === 2);
+    check('exit code preserves PowerShell exit 2', exit.exitCode === 2);
     // The prefix decides the code page on its own, so this pair does not depend on the
     // deployed $PROFILE and is a real check rather than an environment prerequisite.
-    const codePage = await run('[Console]::OutputEncoding.CodePage');
     check('output code page is UTF-8 (host prefix)', codePage.out.trim() === '65001', codePage.out.trim());
-    const unicode = await run('Write-Output 漢字');
     check('non-ASCII passthrough is UTF-8', unicode.out.includes('漢字'), JSON.stringify(unicode.out));
-    const env = await run('$env:NPS_TEST_MARK', { env: { ...process.env, NPS_TEST_MARK: 'yes' } });
     check('env option reaches the child', env.out.trim() === 'yes', JSON.stringify(env.out));
 
-    // Settlement: a descendant that inherits our pipes must not hold the call open
-    // (the host settles on exit + a 100ms idle grace, not on pipe close).
-    const lingered = await run("Start-Process -NoNewWindow pwsh -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 15'; Write-Output launched");
-    check('settles when a descendant holds the inherited pipes', lingered.out.includes('launched') && lingered.ms < 5000, `${lingered.ms}ms`);
-    const started = await run('cmd /c start /b pwsh -NoProfile -Command "Start-Sleep -Seconds 12"; Write-Output launched');
-    check('settles for cmd start /b background launch', started.out.includes('launched') && started.ms < 5000, `${started.ms}ms`);
-
-    // Timeout validation, in the host's order and with the host's messages.
-    const overflow = await run('exit 0', { timeout: 3e9 });
-    check('timeout above the setTimeout bound is rejected, not overflowed', String(overflow.error).startsWith('Invalid timeout: maximum is'), String(overflow.error));
-    const zero = await run('exit 0', { timeout: 0 });
-    check('timeout 0 is rejected', String(zero.error).startsWith('Invalid timeout: must be a finite number of seconds'), String(zero.error));
-    // `run` folds a rejection into { error }, so these checks read that field; the
-    // guard timer keeps a regression from hanging the whole suite.
-    const guard = promise => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('test guard timeout')), 15000))]).catch(e => ({ error: e.message }));
-    const timedOut = await guard(run('Start-Sleep -Sec 30', { timeout: 1 }));
-    check('timeout rejects with timeout:1', String(timedOut.error).startsWith('timeout:1'), String(timedOut.error));
-
-    const aborted = await guard((async () => { const ac = new AbortController(); const p = run('Start-Sleep -Sec 30', { signal: ac.signal }); setTimeout(() => ac.abort(), 300); return p; })());
-    check('abort rejects after aborting child tree', aborted.error === 'aborted', String(aborted.error));
-
-    const missing = await run('exit 0', {}, join(process.cwd(), 'nps-no-such-dir'));
-    check('missing working directory is reported', String(missing.error).startsWith('Working directory does not exist:'), String(missing.error));
-    const preAborted = new AbortController();
-    preAborted.abort();
-    const precedence = await run('exit 0', { signal: preAborted.signal }, join(process.cwd(), 'nps-no-such-dir'));
-    check('abort wins over the working-directory check (host order)', precedence.error === 'aborted', String(precedence.error));
+    // Cancel the watchdog as soon as the command settles. Promise.race alone
+    // leaves its losing timer alive and keeps Node running for up to 15 seconds.
+    async function guard(promise, ms = 15000) {
+      let timer;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('test guard timeout')), ms); }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
 
     // -NonInteractive regression: host prompts must fail fast instead of hanging
     // the tool call (Get-Credential opened a desktop dialog for >8s without it).
@@ -247,15 +235,38 @@ try {
       ['Get-Credential fails fast under -NonInteractive', '$null = Get-Credential -Message x', out => !out.includes('got credential')],
       ['Read-Host throws NonInteractive (no silent empty pass)', '$r = Read-Host \'x\'; "empty=$($null -eq $r) len=$($r.Length)"', out => out.includes('NonInteractive')],
     ];
-    for (const [label, command, assertOut] of promptCases) {
-      try {
-        const r = await Promise.race([
-          run(command, { timeout: 8 }),
-          new Promise((_, reject) => setTimeout(() => reject(new Error('hung; must fail fast')), 10000)),
-        ]);
-        check(label, assertOut(r.out), r.out.slice(0, 200));
-      } catch (e) { check(label, false, String(e.message)); }
-    }
+    const checkPrompt = async ([label, command, assertOut]) => {
+      const r = await guard(run(command, { timeout: 8 }), 10000);
+      check(label, !r.error && assertOut(r.out), r.error ?? r.out.slice(0, 200));
+    };
+
+    // Settlement: a descendant that inherits our pipes must not hold the call open
+    // (the host settles on exit + a 100ms idle grace, not on pipe close).
+    const [lingered, started, timedOut, aborted] = await Promise.all([
+      run("Start-Process -NoNewWindow pwsh -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 15'; Write-Output launched"),
+      run('cmd /c start /b pwsh -NoProfile -Command "Start-Sleep -Seconds 12"; Write-Output launched'),
+      guard(run('Start-Sleep -Sec 30', { timeout: 1 })),
+      guard(run('Start-Sleep -Sec 30', { signal: AbortSignal.timeout(300) })),
+      ...promptCases.map(checkPrompt),
+    ]);
+    check('settles when a descendant holds the inherited pipes', lingered.out.includes('launched') && lingered.ms < 5000, `${lingered.ms}ms`);
+    check('settles for cmd start /b background launch', started.out.includes('launched') && started.ms < 5000, `${started.ms}ms`);
+
+    // Timeout validation, in the host's order and with the host's messages.
+    const overflow = await run('exit 0', { timeout: 3e9 });
+    check('timeout above the setTimeout bound is rejected, not overflowed', String(overflow.error).startsWith('Invalid timeout: maximum is'), String(overflow.error));
+    const zero = await run('exit 0', { timeout: 0 });
+    check('timeout 0 is rejected', String(zero.error).startsWith('Invalid timeout: must be a finite number of seconds'), String(zero.error));
+    check('timeout rejects with timeout:1', String(timedOut.error).startsWith('timeout:1'), String(timedOut.error));
+
+    check('abort rejects after aborting child tree', aborted.error === 'aborted', String(aborted.error));
+
+    const missing = await run('exit 0', {}, join(process.cwd(), 'nps-no-such-dir'));
+    check('missing working directory is reported', String(missing.error).startsWith('Working directory does not exist:'), String(missing.error));
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const precedence = await run('exit 0', { signal: preAborted.signal }, join(process.cwd(), 'nps-no-such-dir'));
+    check('abort wins over the working-directory check (host order)', precedence.error === 'aborted', String(precedence.error));
   } else {
     for (const label of LIVE_LABELS) skip(`${label} (no Windows pwsh on PATH)`, 'no PowerShell executable');
   }
@@ -277,9 +288,11 @@ try {
         return { out, ...r };
       } catch (e) { return { out, error: e.message }; }
     };
-    const redirected = await run51("cmd /c 'echo err 1>&2' 2>&1 | Out-String");
+    const [redirected, explicit] = await Promise.all([
+      run51("cmd /c 'echo err 1>&2' 2>&1 | Out-String"),
+      run51('exit 2'),
+    ]);
     check('5.1: redirected native stderr with native exit 0 reports exit 0', redirected.exitCode === 0, JSON.stringify({ exitCode: redirected.exitCode, error: redirected.error, out: redirected.out.slice(0, 200) }));
-    const explicit = await run51('exit 2');
     check('5.1: explicit exit code passes through the suffix', explicit.exitCode === 2, JSON.stringify({ exitCode: explicit.exitCode, error: explicit.error }));
   } else {
     skip('5.1: redirected native stderr with native exit 0 reports exit 0', 'no Windows PowerShell 5.1');
@@ -316,18 +329,20 @@ try {
         return { text: '', error: String(e?.message ?? e) };
       }
     };
-    const spawnLine = await callTool('(Get-Process -Id $PID).CommandLine');
+    const [spawnLine, hostCodePage, hostUnicode, hostExit] = await Promise.all([
+      callTool('(Get-Process -Id $PID).CommandLine'),
+      callTool('[Console]::OutputEncoding.CodePage'),
+      callTool('Write-Output 漢字AB'),
+      callTool('exit 7'),
+    ]);
     check(
       `D: ${DRIFT_LABELS[1]} (${at})`,
       spawnLine.text.includes('-Command')
         && !['-NoProfile', '-ExecutionPolicy', 'Bypass'].some(flag => spawnLine.text.includes(flag)),
       spawnLine.text.trim().slice(0, 200),
     );
-    const hostCodePage = await callTool('[Console]::OutputEncoding.CodePage');
     check(`D: ${DRIFT_LABELS[2]} (${at})`, hostCodePage.text.trim() === '65001', hostCodePage.text.trim());
-    const hostUnicode = await callTool('Write-Output 漢字AB');
     check(`D: ${DRIFT_LABELS[3]} (${at})`, hostUnicode.text.includes('漢字AB'), JSON.stringify(hostUnicode.text.trim()));
-    const hostExit = await callTool('exit 7');
     check(`D: ${DRIFT_LABELS[4]} (${at})`, /code 7/.test(hostExit.text), JSON.stringify(hostExit.error ?? hostExit.text.trim().slice(0, 120)));
 
     // The flag names themselves: if the host renames or stops passing them, the filter

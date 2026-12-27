@@ -46,7 +46,11 @@ Coding Agent 的環境修復設置合集。Windows 上以原生 PowerShell 為�
 `native-powershell` 用到 `createPowerShellTool`、`getPowerShellConfig` 與 `PowerShellOperations`，這三個介面最早在 pi 0.84.3 一起出現；npm 上最舊的可用版本 0.74.0 完全沒有 powershell 相關匯出。
 
 ```bash
-# 套件安裝（推薦）：機器上有獨立的 pi 指令時
+# 在儲存庫根目錄擇一安裝（Pi Web 可直接填入對應目錄的絕對路徑）
+pi install ./pi-agent/native-powershell
+pi install ./pi-agent/trim-context
+
+# 一次安裝兩個擴充
 pi install git:github.com/Artin0123/harness-tools
 
 # 手動安裝：複製到全域擴充目錄
@@ -54,24 +58,36 @@ cp -r pi-agent/native-powershell ~/.pi/agent/extensions/
 cp -r pi-agent/trim-context ~/.pi/agent/extensions/
 ```
 
-機器上只透過 pi-web 使用 pi 時（pi 以 pi-web 相依套件的形式存在，沒有全域 `pi` 指令），用 npm 為 pi-web 生成的 bin 啓動器執行同一條指令。路徑由 `npm root -g` 解析，跟著實際的全域安裝位置走：
+透過 npm 全域安裝 Pi Web 時，在儲存庫根目錄用 PowerShell 執行：
 
 ```powershell
-$pi = Join-Path (npm root -g) "@agegr\pi-web\node_modules\.bin\pi.ps1"   # 非 Windows 用 .bin/pi
-& $pi install git:github.com/Artin0123/harness-tools
+$pi = Join-Path (npm root -g) "@agegr\pi-web\node_modules\.bin\pi.ps1"
+
+# 分開安裝：只執行需要的那一行
+& $pi install (Resolve-Path ./pi-agent/native-powershell).Path
+& $pi install (Resolve-Path ./pi-agent/trim-context).Path
+
 & $pi list
-& $pi remove git:github.com/Artin0123/harness-tools
 ```
 
-這條路與 pi-web UI 的安裝按鈕完全等價：兩邊呼叫的都是 pi 的 `DefaultPackageManager.installAndPersist`，寫入同一個 `~/.pi/agent/settings.json` 的 `packages` 與同一個套件快取目錄，互相看得到對方裝的套件。重跑同一條 `install` 等同更新（重新拉取 GitHub 上的預設分支）。
+若要改用 Git 一次安裝兩個擴充，執行 `& $pi install git:github.com/Artin0123/harness-tools`。
 
 安裝 `native-powershell` 後確認三件事：
 
 - `powershell` 工具在啟用清單裡（`defaultTools` 或 `--tools` 參數）。擴充是取代同名工具，工具沒有啟用就不會被呼叫，效果等同沒有安裝。
-- `pi list` 看得到這個擴充（只有 pi-web 時用上面 `$pi` 啓動器的 `$pi list`）。
+- `pi list` 看得到這個擴充（只有 pi-web 時用上面 `$pi` 啓動器的 `& $pi list`）。
 - 不需要另外設定編碼。擴充沿用內建工具那段 UTF-8 設定指令，非 ASCII 輸出在安裝完就能正常顯示。
 
-移除：`pi remove git:github.com/Artin0123/harness-tools`。
+移除時使用原安裝來源：
+
+```powershell
+# 本機安裝：擇一移除
+& $pi remove (Resolve-Path ./pi-agent/native-powershell).Path
+& $pi remove (Resolve-Path ./pi-agent/trim-context).Path
+
+# Git 安裝：整包移除
+& $pi remove git:github.com/Artin0123/harness-tools
+```
 
 ### 2. OpenCode：chat-trim-context
 

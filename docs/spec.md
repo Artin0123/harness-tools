@@ -254,8 +254,6 @@ OpenCode 提供給插件的 shell 掛鉤是 `shell.create.before`：這個掛鉤
 - **原始碼**：[`pi-agent/trim-context/index.ts`](../pi-agent/trim-context/index.ts)
 - **測試**：[`pi-agent/tests/trim-context/index.mjs`](../pi-agent/tests/trim-context/index.mjs)
 
-pi 固定產生 `<cwd>`。擴充在 `context_with_system` 從送出的系統訊息及後續更新中移除 `model` 和 `cwd` 兩個欄位，不改動實際工作目錄或對話紀錄。
-
 ---
 
 # 測試
