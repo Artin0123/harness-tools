@@ -58,19 +58,22 @@ cp -r pi-agent/native-powershell ~/.pi/agent/extensions/
 cp -r pi-agent/trim-context ~/.pi/agent/extensions/
 ```
 
-透過 npm 全域安裝 Pi Web 時，在儲存庫根目錄用 PowerShell 執行：
+只裝了全域 `@agegr/pi-web`、沒有獨立的 `pi` 指令時，PowerShell 可直接呼叫 Pi Web 隨附的 `pi.ps1`。`npm root -g` 取得全域套件目錄，`&` 執行 `$pi` 指向的啟動器。
 
 ```powershell
 $pi = Join-Path (npm root -g) "@agegr\pi-web\node_modules\.bin\pi.ps1"
 
-# 分開安裝：只執行需要的那一行
-& $pi install (Resolve-Path ./pi-agent/native-powershell).Path
-& $pi install (Resolve-Path ./pi-agent/trim-context).Path
-
+# 從 Git 安裝整包，可在任意目錄執行
+& $pi install git:github.com/Artin0123/harness-tools
 & $pi list
 ```
 
-若要改用 Git 一次安裝兩個擴充，執行 `& $pi install git:github.com/Artin0123/harness-tools`。
+整包安裝後，可用 `& $pi config` 分別啟用或停用擴充。若要獨立安裝與移除，改在本機儲存庫根目錄擇一執行：
+
+```powershell
+& $pi install ./pi-agent/native-powershell
+& $pi install ./pi-agent/trim-context
+```
 
 安裝 `native-powershell` 後確認三件事：
 
@@ -78,16 +81,7 @@ $pi = Join-Path (npm root -g) "@agegr\pi-web\node_modules\.bin\pi.ps1"
 - `pi list` 看得到這個擴充（只有 pi-web 時用上面 `$pi` 啓動器的 `& $pi list`）。
 - 不需要另外設定編碼。擴充沿用內建工具那段 UTF-8 設定指令，非 ASCII 輸出在安裝完就能正常顯示。
 
-移除時使用原安裝來源：
-
-```powershell
-# 本機安裝：擇一移除
-& $pi remove (Resolve-Path ./pi-agent/native-powershell).Path
-& $pi remove (Resolve-Path ./pi-agent/trim-context).Path
-
-# Git 安裝：整包移除
-& $pi remove git:github.com/Artin0123/harness-tools
-```
+移除時將原指令的 `install` 換成 `remove`，例如 `& $pi remove ./pi-agent/trim-context`。
 
 ### 2. OpenCode：chat-trim-context
 
