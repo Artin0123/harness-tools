@@ -22,7 +22,7 @@
 ### 3. `agy/audit_tokens.py`（本地 Schema 抓包、Token 精確計數 vs 真實回傳比對與隱藏內容稽核）
 - **主要用途**：整合本地 Gemini API 模擬伺服器抓包（`--capture-only` 單次抓包、`--listen` 常駐監聽）與 A/B 差分 Token 稽核，精準捕獲 `agy` 發送給模型的完整請求 JSON（`systemInstruction`、`functionDeclarations`、`contents`、`generationConfig`），並可進一步比對官方 `:countTokens` 與真實後端回傳的 `usage`。
 - **實測對照發現（`agy 1.5.27` 預設代理 vs `excludeDefaultComponents: true`）**：
-  - **系統提示詞去冗**：原生預設代理固定注入 **24,944 字元**的內建系統提示詞；啟用 `excludeDefaultComponents: true`（如 `build`）後會將這段預設提示詞完全拔除，僅保留你自己撰寫的正文與 `sync-setup.ps1` 注入的規則。
+  - **系統提示詞去冗**：原生預設代理固定注入 **24,944 字元**的內建系統提示詞；啟用 `excludeDefaultComponents: true`（如 `build`）後會移除這段預設提示詞，僅保留自訂正文與 `sync-setup.ps1` 注入的規則。
   - **工具宣告（`functionDeclarations`）精確控制**：預設代理固定掛載 **15 支工具**；而在 `build` 下僅掛載指定的 4 支基礎工具加上系統強制附掛的 `manage_task`（共 **5 支**）。
 - **A/B 差分稽核核心設計（預設 `--agent build`、`--model gemini-4-hydrogen-low`）**：
   - **逐輪拆解（`stream-json` + `transcript.jsonl` 備援）**：複雜指令常觸發多輪工具呼叫，本腳本透過 `--output-format stream-json` 拆出每一輪獨立的 `input_tokens`，確保「第一輪抓包」只跟「第一輪實際消耗」比對，不被後續輪次干擾。

@@ -1,17 +1,16 @@
-// Upstream drift battery for the two OpenCode plugins.
+// Upstream drift battery for pwsh-profile-loader.
 //
 //   node opencode/tests/upstream-drift/index.mjs
 //
-// Both plugins pin behavior against OpenCode internals that no config
-// surface can change: the hardcoded PowerShell argument vector (the reason
-// pwsh-profile-loader exists) and the two env-paragraph lead-in sentences
-// (chat-trim-context's removal anchors). Those assumptions do not follow an
-// opencode upgrade by themselves, so this suite searches the host binary
-// that is ACTUALLY installed for literals that survive minification. It
-// never depends on symbol names or file offsets; every result names the
-// opencode version it compared against. When no host is installed the
-// checks are SKIPPED, never reported as passed (set OC_DRIFT_ROOT to the
-// @opencode/cli package dir to point at a specific install).
+// The plugin pins behavior against OpenCode internals that no config surface
+// can change: the hardcoded PowerShell argument vector (the reason
+// pwsh-profile-loader exists). Those assumptions do not follow an opencode
+// upgrade by themselves, so this suite searches the host binary that is
+// ACTUALLY installed for literals that survive minification. It never depends
+// on symbol names or file offsets; every result names the opencode version it
+// compared against. When no host is installed the checks are SKIPPED, never
+// reported as passed (set OC_DRIFT_ROOT to the @opencode/cli package dir to
+// point at a specific install).
 //
 // This is layer 1 of the re-verification route in docs/spec.md §4. The
 // deeper layers (bundle disassembly, load check, E2E) stay manual and are
@@ -98,21 +97,6 @@ function resolveHostBinary(pkgDir) {
   return {error: `no bin entry exists under ${pkgDir}`};
 }
 
-// The plugin's own anchors are read from the plugin source instead of being
-// duplicated here, so this suite always compares what the plugin ships
-// against what the host renders. (The byte-exact pin of the two sentences
-// against their historical wording lives in tests/chat-trim-context.)
-function extractLeadInSentences() {
-  try {
-    const src = readFileSync(join(repoRoot, 'opencode', 'chat-trim-context', 'index.ts'), 'utf8');
-    const block = src.match(/const ENV_PARAGRAPHS = \[([\s\S]*?)\]/);
-    if (!block) return [];
-    return [...block[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => JSON.parse(`"${m[1]}"`));
-  } catch {
-    return [];
-  }
-}
-
 const LITERALS = {
   argVector: '["-NoLogo","-NoProfile","-NonInteractive","-Command",',
   hooksService: '@opencode/PluginHooks',
@@ -121,8 +105,6 @@ const LITERALS = {
 
 const CHECK_NAMES = [
   'H[args]: PowerShell arg vector still hardcoded (pwsh-profile-loader still needed)',
-  'H[trim]: env lead-in sentence (initial) byte-exact in host',
-  'H[trim]: env lead-in sentence (changed) byte-exact in host',
   'H[hooks]: @opencode/PluginHooks registry identifier present',
   'H[shell]: "shell","create.before" firing site present',
 ];
@@ -162,29 +144,11 @@ if (pkgDir === null) {
           : `arg vector absent in opencode ${version} — upstream may have stopped hardcoding -NoProfile; re-evaluate shrinking or retiring pwsh-profile-loader (docs/spec.md §4)`,
       );
 
-      // 2–3. The env lead-in sentences, taken from the plugin's own source.
-      const sentences = extractLeadInSentences();
-      if (sentences.length !== 2) {
-        check(CHECK_NAMES[1], false, `expected 2 lead-in sentences in plugin source, found ${sentences.length} — maintain this battery`);
-        check(CHECK_NAMES[2], false, 'same as above');
-      } else {
-        for (const [idx, name] of [CHECK_NAMES[1], CHECK_NAMES[2]].entries()) {
-          const pos = at(sentences[idx]);
-          check(
-            name,
-            pos !== -1,
-            pos !== -1
-              ? `byte-exact at ${pos} (opencode ${version})`
-              : `sentence ${JSON.stringify(sentences[idx])} absent from opencode ${version} — the env paragraph wording changed; re-confirm the plugin anchors (docs/spec.md §4)`,
-          );
-        }
-      }
-
-      // 4–5. Mechanism-presence indicators. These are heuristics: absence
+      // 2–3. Mechanism-presence indicators. These are heuristics: absence
       // means "re-verify manually", never "plugin broken".
       const svc = at(LITERALS.hooksService);
       check(
-        CHECK_NAMES[3],
+        CHECK_NAMES[1],
         svc !== -1,
         svc !== -1
           ? `found at byte ${svc} (opencode ${version})`
@@ -192,7 +156,7 @@ if (pkgDir === null) {
       );
       const fire = at(LITERALS.shellFireSite);
       check(
-        CHECK_NAMES[4],
+        CHECK_NAMES[2],
         fire !== -1,
         fire !== -1
           ? `found at byte ${fire} (opencode ${version})`

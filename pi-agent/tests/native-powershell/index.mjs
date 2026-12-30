@@ -193,10 +193,14 @@ try {
       c.on('error', reject);
       c.on('close', () => resolve(out));
     });
-    const [introspection, direct, exit, codePage, unicode, env] = await Promise.all([
+    const envWithoutTelemetry = { ...process.env };
+    delete envWithoutTelemetry.POWERSHELL_TELEMETRY_OPTOUT;
+    const [introspection, direct, exit, codePage, unicode, env, telemetryDefault, telemetryOverride] = await Promise.all([
       run(introspect), directSpawn, run('exit 2'),
       run('[Console]::OutputEncoding.CodePage'), run('Write-Output 漢字'),
       run('$env:NPS_TEST_MARK', { env: { ...process.env, NPS_TEST_MARK: 'yes' } }),
+      run('$env:POWERSHELL_TELEMETRY_OPTOUT', { env: envWithoutTelemetry }),
+      run('$env:POWERSHELL_TELEMETRY_OPTOUT', { env: { ...envWithoutTelemetry, POWERSHELL_TELEMETRY_OPTOUT: '0' } }),
     ]);
     const spawnArgs = introspection.out;
     check(
@@ -213,6 +217,8 @@ try {
     check('output code page is UTF-8 (host prefix)', codePage.out.trim() === '65001', codePage.out.trim());
     check('non-ASCII passthrough is UTF-8', unicode.out.includes('漢字'), JSON.stringify(unicode.out));
     check('env option reaches the child', env.out.trim() === 'yes', JSON.stringify(env.out));
+    check('POWERSHELL_TELEMETRY_OPTOUT defaults to 1', telemetryDefault.out.trim() === '1', JSON.stringify(telemetryDefault.out));
+    check('explicit POWERSHELL_TELEMETRY_OPTOUT value is preserved', telemetryOverride.out.trim() === '0', JSON.stringify(telemetryOverride.out));
 
     // Cancel the watchdog as soon as the command settles. Promise.race alone
     // leaves its losing timer alive and keeps Node running for up to 15 seconds.

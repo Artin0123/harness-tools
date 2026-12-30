@@ -21,7 +21,7 @@
 import { createPowerShellTool, getPowerShellConfig } from "@earendil-works/pi-coding-agent";
 import { access as fsAccess } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
+import { accessSync, constants as fsConstants } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { win32 } from "node:path";
 
@@ -82,7 +82,25 @@ function killProcessTree(pid: number | undefined): void {
   } catch { /* best-effort tree kill */ }
 }
 
+/** Matches cacheShellConfig in dist/utils/shell.js: avoid repeated where.exe lookups on Windows. */
+function shellPathExists(shellPath: string): boolean {
+  try {
+    accessSync(shellPath, fsConstants.F_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createNativePowerShellOperations() {
+  let cachedShell: ReturnType<typeof getPowerShellConfig> | undefined;
+  const resolveShellConfig = () => {
+    if (process.platform !== "win32") return getPowerShellConfig();
+    if (!cachedShell || !shellPathExists(cachedShell.shell)) {
+      cachedShell = getPowerShellConfig();
+    }
+    return cachedShell;
+  };
   return {
     async exec(
       command: string,
@@ -105,17 +123,19 @@ export function createNativePowerShellOperations() {
       } catch {
         throw new Error(`Working directory does not exist: ${cwd}\nCannot execute PowerShell commands.`);
       }
-      // Resolved per call, like the host: a missing executable then surfaces from exec
-      // with the host's message instead of being frozen at load time.
-      const shell = getPowerShellConfig();
+      // Cached per operations instance on Windows, re-resolved only if the executable disappears.
+      const shell = resolveShellConfig();
       // The host appends the 5.1 exit suffix to every command; same condition, same order
       // (prefix first, then the command, then the suffix).
       const suffix = win32.basename(shell.shell).toLowerCase() === "powershell.exe" && !command.endsWith("`")
         ? WINDOWS_POWERSHELL_EXIT_SUFFIX
         : "";
+      // pwsh spends ~25 ms of every start on telemetry; keep any value the caller explicitly set.
+      const baseEnv = env ?? process.env;
+      const spawnEnv = { ...baseEnv, POWERSHELL_TELEMETRY_OPTOUT: baseEnv.POWERSHELL_TELEMETRY_OPTOUT ?? "1" };
       return await new Promise<{ exitCode: number }>((resolve, reject) => {
         const child = spawn(shell.shell, [...startArguments(shell.args), UTF8_OUTPUT_PREFIX + command + suffix], {
-          cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+          cwd, env: spawnEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
         });
         const streams = [child.stdout, child.stderr];
         let timer: NodeJS.Timeout | undefined;

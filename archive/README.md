@@ -1,43 +1,48 @@
 # Archive — 封存模組與歷史修復層
 
-本目錄存放已退役並封存的 Harness 插件、擴充模組與歷史測試。
+本目錄存放已停用並封存的 Harness 外掛、擴充模組與歷史測試。
 
 ---
 
 ## 封存內容
 
 ### 1. `opencode/env-guard` (OpenCode)
-- **封存狀態**：OpenCode 轉向 PWSH 執行環境，原本針對 MSYS Bash 的路徑修正與 Temp 錨點（`path`, `glob`, `patchText`, `workdir`）不再需要。
-- **技術精華**：記錄了 OpenCode 在 Node/Bun 執行層下路徑被 host API 密封時的閉集合修復範例，相關決策與數據保留在 [`docs/archive/oc-env-guard-redesign.md`](../docs/archive/oc-env-guard-redesign.md)。
+- **封存原因**：OpenCode 已改用 PowerShell 執行環境，原本針對 MSYS Bash 的路徑修正與暫存目錄處理（`path`、`glob`、`patchText`、`workdir`）不再需要。
+- **實作重點**：記錄了 OpenCode 在 Node/Bun 執行層下路徑受 host API 限制時的處理方式，相關設計與數據保留於 [`docs/archive/oc-env-guard-redesign.md`](../docs/archive/oc-env-guard-redesign.md)。
 
 ### 2. `pi-agent/env-guard` (pi)
 
-- **封存狀態**：pi 已改由現行的 `pi-agent/native-powershell` 提供原生 PWSH 執行，原有 Bash 下的 temp 路徑改寫與 cmd banner 偵測退役。
-- **技術精華**：記錄了探測 `cygpath -w /tmp` 錨點、識別互動式 cmd.exe Banner 指紋以及跨 process PID 的持久化統計機制。
-- **複測記錄（轉 PWSH 後）**：實測目前本地 pi 的 `resolveToCwd`，確認 temp 故障點仍在且非 bash 限定：`/tmp` 被解析成 `C:\tmp`；`$TEMP`/`$env:TEMP`/`%TEMP%` 不會被展開，而是原樣當成路徑的一部分，在專案根目錄底下建成以這些字串為名的資料夾（env-guard 原本的比對規則沒涵蓋 pwsh 常用的 `$env:TEMP` 寫法）。決定不復活這項修復：變數形式建出的資料夾就在專案內，掃 diff 就能發現，也不會破壞任何東西；`/tmp` 雖落在專案外的 `C:\tmp`，但 PWSH 語境下極少出現。至於 PWSH 下 `cmd //c` 的偽成功（banner + exit 0），屬模型語法錯誤而非環境轉換層破壞，依原生執行優先不介入；MSYS_NO_PATHCONV 探測天生依賴 bash，本環境不適用。
+- **封存原因**：pi 已改由現行的 `pi-agent/native-powershell` 提供原生 PowerShell 執行，原有 Bash 下的暫存路徑改寫與 cmd banner 偵測隨之停用。
+- **實作重點**：記錄了透過 `cygpath -w /tmp` 取得暫存目錄、辨識互動式 `cmd.exe` Banner 與跨行程 PID 持久化統計的做法。
+- **轉用 PWSH 後的複測記錄**：實測本機 pi 的 `resolveToCwd` 後，確認暫存路徑解析問題仍存在且不限於 Bash：`/tmp` 會解析為 `C:\tmp`；`$TEMP`、`$env:TEMP`、`%TEMP%` 不會展開，而是直接當成字面路徑在專案根目錄下建立同名資料夾（原 `env-guard` 的比對規則亦未涵蓋 `$env:TEMP`）。由於變數形式建立的資料夾位於專案內，透過 `git diff` 容易發現且不具破壞性，而 `/tmp` 在 PowerShell 語境下很少出現，因此不恢復此修復。PowerShell 下 `cmd //c` 進入互動模式回傳 exit 0 屬於指令語法錯誤，不另行介入；`MSYS_NO_PATHCONV` 偵測僅適用於 Bash 環境。
 
 ### 3. `opencode/pwsh-profile-shim` (OpenCode v2)
-- **封存狀態**：被同目錄新增的 `pwsh-profile-loader` 取代。原方案以 C# shim exe 剔除注入的 `-NoProfile`（in-box `csc` 自動編譯部署至 `%LOCALAPPDATA%\opencode\pwshshim\`），每呼叫支付 ~17ms 的 CLR 啟動 + CreateProcess 雙行程稅。重新考古 v2.2.6 二進位確認 hook 觸發之後 spawner 才讀 `PH.command`（`trigger("shell","create.before",PH)` → `Pae(PH.shell, PH.command)`），改為純 hook 前置 `. $PROFILE`，零行程、零部署。
-- **技術精華**：Windows argv 重引號規則的 C# 5 實作（零反斜線字面量、可內嵌 JS template literal）、in-box 編譯器條件探測、樹狀擊殺（`taskkill /T /F`）與直接子行程的語義推導。行為電池（11 checks）保留在 `archive/opencode/tests/shim/`。
+- **封存原因**：已被同目錄新增的 `pwsh-profile-loader` 取代。原方案透過 C# shim 執行檔（以內建 `csc` 編譯並部署至 `%LOCALAPPDATA%\opencode\pwshshim\`）移除 `-NoProfile`，每次呼叫約增加 ~17ms 的 CLR 啟動與雙行程開銷。檢查 v2.2.6 二進位後確認 spawner 是在 `shell.create.before` hook 執行完才讀取 `PH.command`（`trigger("shell","create.before",PH)` → `Pae(PH.shell, PH.command)`），因此改為純 hook 前置載入 `. $PROFILE`，免去額外行程與部署步驟。
+- **實作重點**：包含 C# 5 的 Windows argv 重引號實作（無反斜線字面量，可直接內嵌於 JS template literal）、系統編譯器偵測、行程樹終止（`taskkill /T /F`）與直接子行程處理。對應的 11 項行為測試保留在 `archive/opencode/tests/shim/`。
 
 ### 4. `agy/agy-metrics-remote` (Antigravity CLI Remote Control)
-- **封存狀態**：因轉向本地 `agy --hub` 模式而封存。相較於雲端 Remote Control，本地 Hub 提供更多原生功能（如原生上下文用量指示器、不會自動建立新對話等），且直接走本地／區網連線更快、更穩定，能避免雲端隧道可能斷線的問題。
-- **技術精華**：零依賴 Python 本地遙測後端（`server.py`）與啟動輔助（`ensure_server.py`），包含 `conversations/*.db` Protobuf 解析、請求前額度追蹤、`ChainedAuth` 帳號偵測、`--open-remote` 日誌監聽跳轉，以及支援跨網域 iframe（`antigravity.google.com` ↔ `antigravity.static.usercontent.goog`）與 Google Trusted Types 的油猴腳本（`agy-metrics-overlay.user.js`）。
+- **封存原因**：因轉向本地 `agy --hub` 模式而封存。相較於雲端 Remote Control，本地 Hub 提供更多原生功能（如原生上下文用量指示器、不會自動建立新對話等），且走本地／區網連線較快、較穩定，可避免雲端隧道斷線問題。
+- **實作重點**：零依賴 Python 本地遙測後端（`server.py`）與啟動輔助（`ensure_server.py`），包含 `conversations/*.db` Protobuf 解析、請求前額度追蹤、`ChainedAuth` 帳號偵測、`--open-remote` 日誌監聽跳轉，以及支援跨網域 iframe（`antigravity.google.com` ↔ `antigravity.static.usercontent.goog`）與 Google Trusted Types 的油猴腳本（`agy-metrics-overlay.user.js`）。
 
-**已刪除，不保留代碼**：`cmdc-mods` 全系列（env-guard、system-prompt、disable-tools）。原因：該系列當時仍是對一連串無法窮盡的轉換層問題逐一修補，即使改寫成 oc 或 pi 那種單點修復，要處理的問題面也更大，未來要修的話做法也會與現行架構差異很大，因此直接刪除。歷史規格書仍存於 [`docs/archive/spec-old.md`](../docs/archive/spec-old.md)。
+### 5. `opencode/chat-trim-context` (OpenCode v2)
+- **封存原因**：OpenCode v2.7.0 桌面／網頁版前端的「上下文詳情」面板（`/context/usage`，`packages/core/src/session/context-usage.ts`）直接讀取資料庫指令快照並硬編碼塞入 `IdentityPlugin.identity(...)`，完全不執行 `session.hook("context")` 也不檢查 `-opencode.prompt.identity`。雖然本插件在後端真實模型請求中仍正常生效，但會造成前端面板顯示與實際送出的 Payload 不一致，且外部插件無法介入 `/context/usage`，因此在 OpenCode 上游修正面板同步前暫時封存停用。
+- **實作重點**：透過 OpenCode 結構化中繼資料 `part.metadata.experimental.instructions` 依穩定鍵名移除 `chat` 模式下無原生開關的內建指令（`core/date`、`core/environment`、`core/temp-dir`），保留 `core/mcp-guidance` 與其餘項目。對應的 24 項行為測試保留在 `archive/opencode/tests/chat-trim-context/`。
+
+**已刪除模組**：`cmdc-mods` 全系列（`env-guard`、`system-prompt`、`disable-tools`）。該系列當時針對多項轉換層問題逐一修補，涵蓋面廣且與現行架構差異大，已直接刪除不保留程式碼；歷史規格仍留存於 [`docs/archive/spec-old.md`](../docs/archive/spec-old.md)。
 
 ---
 
-## 測試與檢驗
+## 測試執行
 
-封存程式碼與回歸測試依然維持完整可用狀態；封存測試不佔用現行 package.json 的 scripts，需要驗證歷史行為時在專案根目錄以 node 直跑：
+封存程式碼與回歸測試仍可獨立執行，不列入現行 `package.json` 的 scripts。需驗證歷史行為時，可在專案根目錄以 Node 直接執行：
 
 ```bash
-node archive/pi-agent/tests/env-guard/index.mjs      # pi env-guard（48 項）
-node archive/opencode/tests/env-guard/index.mjs         # oc env-guard（110 項）
+node archive/pi-agent/tests/env-guard/index.mjs           # pi env-guard（48 項）
+node archive/opencode/tests/env-guard/index.mjs           # oc env-guard（110 項）
+node archive/opencode/tests/chat-trim-context/index.mjs   # oc chat-trim-context（24 項）
 ```
 
-另外，退役方案 pwsh-profile-shim 的行為電池（11 項）在 `archive/opencode/tests/shim/`，同樣以 node 直跑；`agy-metrics-remote` 的單元測試則以 Python 執行：
+`pwsh-profile-shim` 的行為測試（11 項）位於 `archive/opencode/tests/shim/`，同樣以 Node 直接執行；`agy-metrics-remote` 的單元測試以 Python 執行：
 
 ```bash
 python -m unittest discover -s archive/agy/agy-metrics-remote -p "test_*.py" -v
@@ -45,10 +50,10 @@ python -m unittest discover -s archive/agy/agy-metrics-remote -p "test_*.py" -v
 
 ---
 
-## 相關參考文件
+## 相關文件
 
-- [`docs/bash-vs-pwsh.md`](../docs/bash-vs-pwsh.md) — 終端機評測、缺陷計分與放棄 Bash 轉向 PWSH 的完整論證。
-- [`docs/archive/spec-old.md`](../docs/archive/spec-old.md) — 封存模組之完整歷史技術規格書（含故障分析與歷史實測邊界）。
-- [`docs/spec.md`](../docs/spec.md) — 現行模組技術架構規格書。
-- [`docs/archive/`](../docs/archive/) — 歷史設計與移植專案記錄。
+- [`docs/bash-vs-pwsh.md`](../docs/bash-vs-pwsh.md) — Windows 終端機評測與計分，改用 PowerShell 的評估依據。
+- [`docs/archive/spec-old.md`](../docs/archive/spec-old.md) — 封存模組的歷史技術規格書。
+- [`docs/spec.md`](../docs/spec.md) — 現行模組技術規格書。
+- [`docs/archive/`](../docs/archive/) — 歷史設計與移植記錄。
 
