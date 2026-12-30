@@ -29,7 +29,7 @@ import {join, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = join(here, '..', '..', '..');
+const repoRoot = join(here, '..', '..', '..', '..');
 
 let pass = 0;
 let skippedCount = 0;

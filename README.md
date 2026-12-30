@@ -17,13 +17,6 @@ Coding Agent 的環境修復工具集，Windows 上以原生 PowerShell 為目�
 
 - **用途**：移除系統提示中的 `<model>` 與 `<cwd>` 區塊，保留其餘內容。
 
-### pwsh-profile-loader（OpenCode 插件）
-
-- **用途**：OpenCode 執行 shell 命令時固定帶入 `-NoProfile`，使 pwsh 的 profile 設定（如 UTF-8 編碼、PATH 補充、Python 虛擬環境啟用等）無法生效。此插件在命令前自動載入 profile，讓相關設定生效且不改動原命令內容。
-- **開銷**：每道命令前附加一段 794 字元的載入前綴，並增加執行 profile 的時間；profile 的輸出也會出現在工具輸出中。
-- **需求**：OpenCode ≥ 2.2.5。
-- **封存插件**：原 `opencode/chat-trim-context` 因 OpenCode 2.7.0 前端「上下文詳情」面板（`/context/usage`）不執行 `session.hook` 導致前后端不同步，已暫時封存至 [`archive/opencode/chat-trim-context/`](archive/opencode/chat-trim-context/)，詳見 [`archive/README.md`](archive/README.md)。
-
 ### agy-metrics（Antigravity CLI 插件）
 
 - **用途**：`agy --hub` 原生未顯示快取命中率、耗時、純串流速度（`tok/s`）、輪次明細與即時額度扣減，且每次啟動 `#t=<token>` 都會變動。本插件以零外部依賴的 Python 3 標準庫提供 `agy --hub` 單檔啟動器、固定網址跳轉入口（`http://127.0.0.1:4789`）與本地遙測後端，搭配 Tampermonkey 油猴腳本（另為無前置 hook 的自定義 `.md` 代理補齊 `/compact` 與 `/goal`），支援原生 `$env:ANTIGRAVITY_CDE = "true"` 區網／手機連線。詳見 [`agy/agy-metrics/README.md`](agy/agy-metrics/README.md)。
@@ -78,19 +71,7 @@ $pi = Join-Path (npm root -g) "@agegr\pi-web\node_modules\.bin\pi.ps1"
 
 移除時將原指令的 `install` 改為 `remove`，例如 `& $pi remove ./pi-agent/trim-context`。
 
-### 2. OpenCode：pwsh-profile-loader
-
-```bash
-# 指令安裝（推薦）
-opencode plugin add "github:Artin0123/harness-tools#master::path:opencode/pwsh-profile-loader"
-
-# 手動安裝：複製整個目錄到全域外掛位置
-cp -r opencode/pwsh-profile-loader ~/.config/opencode/plugins/
-```
-
-確認與更新：`opencode plugin list`、`opencode plugin update pwsh.profile-loader`。移除：`opencode plugin remove pwsh.profile-loader`。
-
-### 3. agy：agy-metrics（插件）
+### 2. agy：agy-metrics（插件）
 
 ```powershell
 agy plugin install https://github.com/Artin0123/harness-tools/tree/master/agy/agy-metrics
@@ -98,20 +79,22 @@ agy plugin install https://github.com/Artin0123/harness-tools/tree/master/agy/ag
 
 執行 `server.py` 即自動啟動 `agy --hub` 並提供固定入口 `http://127.0.0.1:4789`（支援 `$env:ANTIGRAVITY_CDE = "true"`、`$env:AGY_CLI_DISABLE_AUTO_UPDATE = "true"` 與 `$env:AGY_METRICS_OPEN_BROWSER = "1"`，詳細指令與 VS Code 快捷鍵範例見 [`agy/agy-metrics/README.md`](agy/agy-metrics/README.md)）。
 
-### 5. agy：其他輔助腳本
+### 3. agy：其他輔助腳本
 
-認證腳本無需下載至本機，可在終端機直接執行；抓包與稽核腳本的使用方式與完整參數詳見 [`agy/README.md`](agy/README.md)：
+PowerShell 輔助腳本無需下載至本機，可在終端機直接執行；抓包與稽核腳本（`audit_tokens.py`）的使用方式與完整參數詳見 [`agy/README.md`](agy/README.md)：
 
 ```powershell
 # 取得 access token 到剪貼簿（iframe / 嵌入視窗連線）：
 pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/get-token.ps1 | iex"
+
+# 初始化／同步自訂代理 (.md) 與 Skills／對話紀錄規則：
+pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/sync-setup.ps1 | iex"
 ```
 
 ## 測試
 
 ```bash
-npm run test:pi   # pi 擴充的測試
-npm run test:oc   # OpenCode 插件的測試（packaging + pwsh-profile-loader + chat-trim-context）
+npm run test:pi   # pi 擴充的測試（native-powershell + trim-context）
 ```
 
 測試項目、涵蓋範圍與執行環境需求（Node.js 22.6 以上）記在 [`docs/spec.md`](docs/spec.md) 的「測試」一節。
@@ -119,7 +102,7 @@ npm run test:oc   # OpenCode 插件的測試（packaging + pwsh-profile-loader +
 ## 相關文件
 
 - [`AGENTS.md`](AGENTS.md)：通用開發原則與檢查清單。
-- [`docs/spec.md`](docs/spec.md)：各模組的技術決策、成立條件、實測數據與已知差異。
+- [`docs/spec.md`](docs/spec.md)：現行模組的技術決策、成立條件、實測數據與已知差異。
 - [`docs/bash-vs-pwsh.md`](docs/bash-vs-pwsh.md)：Windows 終端機評測與計分，PowerShell 與 Bash 取捨的依據。
-- [`archive/README.md`](archive/README.md)：封存模組說明。
-- [`docs/archive/spec-old.md`](docs/archive/spec-old.md)、[`docs/archive/PLAN.md`](docs/archive/PLAN.md)：封存模組的歷史規格與量測日誌。
+- [`archive/README.md`](archive/README.md)：封存模組說明（含 OpenCode 插件與舊版修復層）。
+- [`docs/archive/opencode-spec.md`](docs/archive/opencode-spec.md)、[`docs/archive/spec-old.md`](docs/archive/spec-old.md)、[`docs/archive/PLAN.md`](docs/archive/PLAN.md)：封存模組的歷史規格與量測日誌。
