@@ -1331,7 +1331,6 @@ def build_hub_command(exe: str, extra_args: list[str]) -> list[str]:
 
 def build_hub_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
     env = dict(os.environ if base_env is None else base_env)
-    env["AGY_ENABLE_HUB"] = "1"
     env.pop(_OPEN_BROWSER_ENV_KEY, None)
     return env
 

@@ -1,32 +1,25 @@
 # Antigravity CLI (agy) 輔助工具集
 
-本目錄包含針對 Google Antigravity CLI (`agy`) 設計的認證、Token 輔助與請求結構抓包工具，專門解決遠端裝置（如手機 SSH）、無 OAuth 介面環境（如 iframe 視窗）以及客製代理 Schema 檢驗的需求。
+本目錄包含針對 Google Antigravity CLI (`agy`) 設計的 Token 提取、環境同步與請求結構抓包稽核工具，專門解決無 OAuth 介面環境（如 iframe 視窗）以及客製代理 Schema 檢驗的需求。
 
 ---
 
 ## 插件與腳本功能說明
 
 ### 1. `agy/agy-metrics/`（`agy --hub` 一鍵啟動器、固定跳轉入口、本地遙測後端與油猴內嵌插件）
-- **主要用途**：專為 `agy --hub` 設計的零依賴單檔啟動器與本地遙測後端，搭配 Tampermonkey 油猴腳本（詳見 [`agy-metrics/README.md`](./agy-metrics/README.md)），直接解析本地 `conversations/*.db` 的 Protobuf 遙測資料並透過 CloudCode `v1internal:fetchAvailableModels` 即時追蹤模型額度與登入帳號，無需安裝任何第三方套件（舊版 Remote Control 方案已封存至 [`archive/agy/agy-metrics-remote/`](../archive/agy/agy-metrics-remote/)）。
+- **主要用途**：專為 `agy --hub` 設計的零依賴單檔啟動器與本地遙測後端，搭配 Tampermonkey 油猴腳本（詳見 [`agy-metrics/README.md`](./agy-metrics/README.md)），直接解析本地 `conversations/*.db` 的 Protobuf 遙測資料並透過 CloudCode `v1internal:retrieveUserQuotaSummary` 即時追蹤模型 `5h / 7d` 額度與登入帳號，無需安裝任何第三方套件（舊版 Remote Control 方案已封存至 [`archive/agy/agy-metrics-remote/`](../archive/agy/agy-metrics-remote/)）。
 - **核心設計**：
-  - **單檔啟動與固定網址跳轉**：執行 `server.py` 自動以 `AGY_ENABLE_HUB=1` 啟動 `agy --hub` 並於 `http://127.0.0.1:4789` 提供固定跳轉入口（依請求的 `Host` 自動 `302` 帶往最新 `#t=<token>`）；若已設定原生 `$env:ANTIGRAVITY_CDE = "true"` 則同步綁定 `0.0.0.0:4789` 開放區網連線；零自訂旗標，所有參數 100% 原樣透傳給 `agy --hub`，按 `Ctrl-C` 同時優雅關閉。
-  - **內嵌快取命中率監控與輪次彙總**：透過 `agy-metrics-overlay.user.js`（`@grant none`）嵌在 Hub 對話框模型選擇器右側，以快取圖示與百分比顯示快取命中率，自動依 `location.hostname` 連線同主機 `4789` 埠；點擊展開模型名稱、帳號（儲存於本地 SQLite）與輪次明細表（含耗時、純串流 `TPS` 與請求前額度）。
+  - **單檔啟動與固定網址跳轉**：執行 `server.py` 自動啟動 `agy --hub` 並於 `http://127.0.0.1:4789` 提供固定跳轉入口（依請求的 `Host` 自動 `302` 帶往最新 `#t=<token>`）；若已設定原生 `$env:ANTIGRAVITY_CDE = "true"` 則同步綁定 `0.0.0.0:4789` 開放區網連線；零自訂旗標，所有參數 100% 原樣透傳給 `agy --hub`，按 `Ctrl-C` 同時優雅關閉。
+  - **內嵌快取命中率監控與輪次彙總**：透過 `agy-metrics-overlay.user.js`（`@grant none`）嵌在 Hub 對話框模型選擇器右側，以快取圖示與百分比顯示快取命中率，自動依 `location.hostname` 連線同主機 `4789` 埠；點擊展開模型名稱、帳號（儲存於本地 SQLite）與輪次明細表（含耗時、純串流 `TPS` 與請求前額度 `(5h / 7d)`）。
 
-### 2. `agy/login.ps1`（遠端裝置登入輔助）
-- **主要用途**：讓遠端連線裝置（例如透過手機 SSH 連進 Windows 電腦）能夠輕鬆完成 Google OAuth 登入。
-- **解決的痛點**：
-  - 原生 `agy` 產生的 Google OAuth 授權網址長達數百字元，在手機 SSH 終端中極難點擊與複製。
-  - 本腳本會即時攔截網址並轉換為 **TinyURL 直達短網址**，點擊後手機瀏覽器即可直接登入 Google 取得授權碼，貼回終端機即完成登入。
-  - 若已處於登入狀態，會自動辨識並提示「無需重複登入」，避免多餘等待。
-
-### 3. `agy/get-token.ps1`（無法 OAuth 環境的 Token 提取器）
+### 2. `agy/get-token.ps1`（無法 OAuth 環境的 Token 提取器）
 - **主要用途**：提供給無法進行標準 OAuth 互動流程的環境（例如嵌入式 iframe 視窗、無頭工作環境），使其可透過已授權的 Access Token 連線。
 - **解決的痛點**：
   - 免帶參數，執行時自動透過 `agy models` 發起一次認證請求以確保 Token 處於最新刷新狀態。
   - **雙來源對齊讀取**：Windows SSH 連線（Type 3 Network Logon）會隔離 Windows 憑證庫，本腳本對齊 `agy` 的 `ChainedAuth` 順序（桌面優先讀取 Windows 憑證管理員 `gemini:antigravity`，SSH 自動退回本地檔案 `~/.gemini/antigravity-cli/antigravity-oauth-token`；若兩者同時存在且帳號不同，自動對照最新 `cli-*.log` 選出當前生效帳號）。
   - **安全防洩漏**：不直接在終端機印出敏感的 raw access token，而是直接將 Token 複製到系統剪貼簿，僅在畫面上顯示帳號、長度與剩餘有效分鐘數。
 
-### 4. `agy/audit_tokens.py`（本地 Schema 抓包、Token 精確計數 vs 真實回傳比對與隱藏內容稽核）
+### 3. `agy/audit_tokens.py`（本地 Schema 抓包、Token 精確計數 vs 真實回傳比對與隱藏內容稽核）
 - **主要用途**：整合本地 Gemini API 模擬伺服器抓包（`--capture-only` 單次抓包、`--listen` 常駐監聽）與 A/B 差分 Token 稽核，精準捕獲 `agy` 發送給模型的完整請求 JSON（`systemInstruction`、`functionDeclarations`、`contents`、`generationConfig`），並可進一步比對官方 `:countTokens` 與真實後端回傳的 `usage`。
 - **實測對照發現（`agy 1.5.27` 預設代理 vs `excludeDefaultComponents: true`）**：
   - **系統提示詞去冗**：原生預設代理固定注入 **24,944 字元**的內建系統提示詞；啟用 `excludeDefaultComponents: true`（如 `build`）後會將這段預設提示詞完全拔除，僅保留你自己撰寫的正文與 `sync-setup.ps1` 注入的規則。
@@ -37,7 +30,7 @@
   - **文字檔自動定位**：讀取多行 UTF-8 `.txt`；若目前工作目錄找不到相對路徑，會自動改搜尋腳本所在目錄（`agy/`）。
   - **強制官方 `:countTokens` 計數**：必須提供 `--gemini-api-key`（或環境變數 `GEMINI_API_KEY`），統一由官方端點取得精確分詞數，不進行本地粗估；亦可搭配 `--proxy-upstream` 在單一連線內完成抓包與回傳比對。
 
-### 5. `agy/sync-setup.ps1`（客製代理初始化與 Skills／對話規則同步）
+### 4. `agy/sync-setup.ps1`（客製代理初始化與 Skills／對話規則同步）
 - **主要用途**：建立或更新 `~\.gemini\config\agents\<agent>.md`（預設為 `build`），在使用 `excludeDefaultComponents: true` 保持乾淨提示詞的同時，自動補回 `~\.agents\skills` 清單與跨對話紀錄讀取規則。
 - **解決的痛點**：
   - **自動建立範本**：若目標 `.md` 不存在，會自動建立含 `excludeDefaultComponents: true`、`inheritCustomizations: false`、`plugins: []` 與已驗證可用 `tools:` 清單（排除無效的 `swarm` 與強制附掛的 `manage_task`）的設定檔，並在檔頭附上遠端生成指令。
@@ -76,18 +69,7 @@
 > [!NOTE]
 > 請注意：PowerShell 的 `irm` (`Invoke-RestMethod`) 必須請求 **Raw 原始碼網址**（`raw.githubusercontent.com` 或 `/raw/master/`），若使用 GitHub 網頁介面的 `/blob/` 網址會抓取到 HTML 網頁而無法被 `iex` 執行。
 
-#### 1. 遠端登入（手機 SSH）
-
-- **在 CMD / Bash / SSH 中直接執行**：
-  ```bash
-  pwsh -Command "irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/login.ps1 | iex"
-  ```
-- **在已開啟的 PowerShell (`pwsh`) 中執行**：
-  ```powershell
-  irm https://raw.githubusercontent.com/Artin0123/harness-tools/master/agy/login.ps1 | iex
-  ```
-
-#### 2. 獲取 Access Token 到剪貼簿（iframe / 嵌入視窗連線）
+#### 1. 獲取 Access Token 到剪貼簿（iframe / 嵌入視窗連線）
 
 - **在 CMD / Bash / 本地終端中直接執行**：
   ```bash

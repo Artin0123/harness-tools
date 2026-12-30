@@ -7,7 +7,7 @@
 ## 功能特色
 
 - **單檔一鍵啟動 `agy --hub` + 固定入口跳轉**：
-  - 執行 `server.py` 即自動設定 `AGY_ENABLE_HUB=1` 並以內建 TTY（Windows ConPTY / POSIX PTY）啟動原生 `agy --hub`，同步在 `http://127.0.0.1:4789` 提供本地遙測與固定跳轉服務；按下 `Ctrl-C` 同時優雅關閉兩端。
+  - 執行 `server.py` 即自動以內建 TTY（Windows ConPTY / POSIX PTY）啟動原生 `agy --hub`，同步在 `http://127.0.0.1:4789` 提供本地遙測與固定跳轉服務；按下 `Ctrl-C` 同時優雅關閉兩端。
   - 每次啟動時自動從 `agy --hub` 輸出擷取最新的隨機 `#t=<token>` 與實際埠號；瀏覽器只需固定開啟 **`http://localhost:4789`**，即自動 `302` 跳轉至 `http://<同Host>:<hubPort>/#t=<token>`（亦會原樣透傳查詢參數，例如 `http://localhost:4789/?customSubagent=build`）。
   - 若啟動前已設定原生區網環境變數 `$env:ANTIGRAVITY_CDE = "true"`（或 `CLOUD_WORKSTATIONS` / `GOOGLE_CLOUD_WORKSTATIONS` / `CLOUD_SHELL` 為 `true`），後端會自動同步綁定到 `0.0.0.0:4789` 並印出區網固定網址，手機只需固定書籤 `http://<電腦區網IP>:4789` 即可直達最新 token。
   - **零自訂參數**：不攔截任何 CLI 旗標，傳給 `server.py` 的所有參數皆 100% 原樣透傳給原生 `agy --hub`（例如 `--hub-port 5500`；若變更預設 `4400` 埠，需同步修改油猴腳本頂端的 `HUB_PORT` 常數）。

@@ -192,11 +192,10 @@ class TestHubLauncherHelpers(unittest.TestCase):
 
     def test_build_hub_env_and_is_cde_mode(self):
         env_local = server.build_hub_env(base_env={"PATH": "x"})
-        self.assertEqual(env_local["AGY_ENABLE_HUB"], "1")
+        self.assertEqual(env_local["PATH"], "x")
         self.assertFalse(server.is_cde_mode(env_local))
 
         env_lan = server.build_hub_env(base_env={"PATH": "x", "ANTIGRAVITY_CDE": "true"})
-        self.assertEqual(env_lan["AGY_ENABLE_HUB"], "1")
         self.assertEqual(env_lan["ANTIGRAVITY_CDE"], "true")
         self.assertTrue(server.is_cde_mode(env_lan))
         self.assertFalse(server.is_cde_mode({"ANTIGRAVITY_CDE": "1"}))
@@ -607,7 +606,7 @@ class TestHttpEndpoints(unittest.TestCase):
         self.assertTrue(server.should_open_browser({"AGY_METRICS_OPEN_BROWSER": "1"}))
 
         hub_env = server.build_hub_env({"AGY_METRICS_OPEN_BROWSER": "1", "PATH": "x"})
-        self.assertEqual(hub_env.get("AGY_ENABLE_HUB"), "1")
+        self.assertEqual(hub_env.get("PATH"), "x")
         self.assertNotIn("AGY_METRICS_OPEN_BROWSER", hub_env)
 
 
